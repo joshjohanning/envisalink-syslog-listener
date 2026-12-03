@@ -181,7 +181,8 @@ Requires Mailgun for `email`/`both` actions, and `--NTFY_TOPIC` for `ntfy`/`both
 Temporarily suppress alert notifications for specific zones via an HTTP API. Useful when you intentionally leave a zone open (e.g., airing out the garage) and don't want repeated alerts.
 
 When a zone is bypassed:
-- Alert rules (email/ntfy) are **suppressed**
+- Routine zone-open notifications and open-duration alert rules (email/ntfy) are **suppressed**
+- Security alarms and system-health notifications (trouble, tamper and low battery) are **never suppressed** by notification bypass
 - Log file entries and Google Sheets logging **continue normally**
 - A log entry notes that the alert was suppressed due to bypass
 
@@ -282,17 +283,25 @@ Or set it as an environment variable in the systemd service file:
 Environment=NTFY_TOPIC=my-envisalink-alerts
 ```
 
-> **Tip:** Your topic name is the only thing keeping notifications private. Use something unique and hard to guess.
+> **Privacy:** Unprotected ntfy topics depend on secrecy of the topic name; use a unique, hard-to-guess name. Authenticated/access-controlled topics can provide stronger protection. This listener currently publishes to ntfy.sh without authentication; it does not configure topic access controls.
 
 ### What triggers ntfy
 
 | Event | Priority | Toggle (flag / env var) |
 | --- | --- | --- |
-| Alarm (burglary, fire, panic, etc.) | max | `--ntfyOnAlarm` / `NTFY_ON_ALARM` |
-| Trouble -- RF supervision loss (CID 381), sensor trouble (380), sensor tamper (383), fire trouble (373), RF jam (344), expansion module failure (333), `Zone Trouble`/`Zone Tamper` | high | `--ntfyOnTrouble` / `NTFY_ON_TROUBLE` |
-| Low battery -- system (CID 302, 309, 311), wireless sensor (384, includes the zone), expansion module (338) | default | `--ntfyOnLowBattery` / `NTFY_ON_LOW_BATTERY` |
+| Alarm (burglary, fire, panic, etc.) | max (5) | `--ntfyOnAlarm` / `NTFY_ON_ALARM` |
+| Trouble -- RF supervision loss (CID 381), sensor trouble (380), sensor tamper (383), fire trouble (373), RF jam (344), expansion module failure (333), `Zone Trouble`/`Zone Tamper` | high (4) | `--ntfyOnTrouble` / `NTFY_ON_TROUBLE` |
+| Low battery -- system (CID 302, 309, 311), wireless sensor (384, includes the zone), expansion module (338) | default (3) | `--ntfyOnLowBattery` / `NTFY_ON_LOW_BATTERY` |
 
-All three default to on. Restores (e.g., trouble cleared) are logged but do not notify, and alerts for [bypassed](#notification-bypass) zones are suppressed. The panel only sends trouble/battery CID events if it is programmed to report them (check the trouble and low battery report codes in your panel's reporting fields).
+All three default to on when `NTFY_TOPIC` is configured. Each toggle is independent; explicit CLI flags override its environment variable, which overrides the default. For example, `--ntfyOnTrouble=false` disables trouble pushes without disabling alarms or low-battery pushes. Environment values accept `true`/`false`, `1`/`0`, `yes`/`no`, or `on`/`off` (case-insensitive); invalid values fail startup rather than silently disabling alerts.
+
+Restores (e.g., trouble cleared) are logged but do not send new trouble or low-battery notifications. These security/system-health alerts still notify for [bypassed](#notification-bypass) zones; notification bypass only mutes routine zone-open and duration alerts.
+
+Availability of CID trouble and low-battery events depends on the alarm panel, reporting configuration, EnvisaLink firmware and syslog support. Not all documented Contact ID events have been verified through EnvisaLink syslog.
+
+Priorities follow the [ntfy publishing API](https://docs.ntfy.sh/publish/). Maximum priority does **not** guarantee iOS Critical Alerts or bypass Focus modes; delivery and sound depend on platform, app settings, permissions and connectivity.
+
+Publishing has a 10-second total timeout. Network errors, interrupted responses and non-2xx HTTP responses are logged as failures, not successes, without stopping syslog processing. Failed notifications are not automatically retried (which could duplicate delivery), and there is no persistent delivery queue. `--dryRun` logs intended sends without publishing. UTF-8 titles and messages are supported.
 
 ## Google Sheets Logging
 
@@ -439,6 +448,8 @@ When an alarm is triggered (e.g., keypad panic), the EVL4 typically sends **mult
 3. A CID restore when the alarm clears (e.g., `CID Event: 3123010990`)
 
 The CID restore (qualifier 3) is classified as `Alarm Restore` and does **not** trigger alarm notifications. However, messages 1 and 2 both trigger notifications since they are genuinely separate syslog messages from the EVL4. This means you may receive **2 emails and/or 2 ntfy notifications** for a single alarm event. This is by design -- alarms are rare and critical, so it's better to over-notify than risk missing one.
+
+The same is **potentially** possible for trouble notifications: `Zone Trouble: 011` and `CID Event: 1381010110` would each trigger a trouble push. This pairing has not been confirmed in actual captures. There is no cross-message deduplication: without a shared incident ID, suppressing nearby notifications could hide distinct genuine faults or alarms. Each new-event report remains eligible, including a new incident immediately after a restore.
 
 > **Note:** DSC panels use virtual zones for keypad-initiated panic events: zone 095 (fire), 096 (aux/medical), and 099 (police/audible). These are not physical sensor zones.
 
