@@ -105,7 +105,9 @@ const QUALIFIED_EVENTS = {
  */
 function isZoneCode(eventCode) {
   const code = parseInt(eventCode, 10);
-  return (code >= 100 && code < 400) || (code >= 500 && code < 600) || code === 611 || code === 612;
+  if (code === 121) return false;
+  return (code >= 100 && code < 400) || (code >= 500 && code < 600)
+    || code === 603 || code === 611 || code === 612;
 }
 
 /**
@@ -126,7 +128,8 @@ function parseCID(cidStr) {
   // Determine the friendly event name
   let event;
   const isArm = ['400', '401', '402', '403', '404', '407', '408', '409', '441', '442', '443'].includes(eventCode);
-  const isAlarm = parseInt(eventCode, 10) >= 100 && parseInt(eventCode, 10) < 200;
+  const isAlarm = (parseInt(eventCode, 10) >= 100 && parseInt(eventCode, 10) < 200)
+    || eventCode === '374';
   const isTroubleRestore = qualifier === '3' && parseInt(eventCode, 10) >= 200 && parseInt(eventCode, 10) < 400;
 
   if (isArm) {

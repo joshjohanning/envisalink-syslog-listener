@@ -378,6 +378,28 @@ describe('parseSyslogMessage - CID events', () => {
     expect(result.message).toBe('CID Event: 1123010990 (Audible Panic, partition 1, zone 99)');
   });
 
+  test('classifies CID 374 as an alarm and preserves its restore event', () => {
+    const alarm = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1374010030', testZones);
+    expect(alarm.event).toBe('Alarm');
+    expect(alarm.message).toBe('CID Event: 1374010030 (Exit Error Alarm, partition 1, zone 3)');
+
+    const restored = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3374010030', testZones);
+    expect(restored.event).toBe('Alarm Restore');
+  });
+
+  test('classifies CID 121 as user-based and CID 603 as zone-based', () => {
+    const duress = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1121010030', testZones);
+    expect(duress.zone).toBeNull();
+    expect(duress.user).toBe(3);
+    expect(duress.message).toBe('CID Event: 1121010030 (Duress Alarm, partition 1, user 3)');
+
+    const rfTransmission = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1603010030', testZones);
+    expect(rfTransmission.zone).toBe(3);
+    expect(rfTransmission.zoneName).toBe('Garage Door');
+    expect(rfTransmission.user).toBeUndefined();
+    expect(rfTransmission.message).toBe('CID Event: 1603010030 (Periodic RF Transmission, partition 1, zone 3)');
+  });
+
   test('parses CID with unknown code as Other', () => {
     const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1999010010';
     const result = parseSyslogMessage(raw, testZones);
