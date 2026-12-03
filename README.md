@@ -79,6 +79,8 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--apiPort` | `3000` | HTTP port for the bypass API server |
 | `--bypassPath` | `./bypasses.json` | Path to bypass persistence file |
 
+Heartbeat settings use explicit CLI argument > environment variable (`HEARTBEAT_MINUTES`, `HEARTBEAT_CHANNEL`) > default. In particular, `--heartbeatMinutes=0` disables monitoring even when `HEARTBEAT_MINUTES` is set.
+
 > **Note:** Port 514 requires root/`sudo`. Alternatively, use a higher port and redirect with iptables:
 >
 > ```sh
@@ -138,7 +140,11 @@ nano users.json
 
 The log entry then reads `Disarmed: CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2 (Master))`. Unmapped users are logged by number only.
 
+For Honeywell CID 401/441 arm/disarm events, friendly descriptions are `Armed Away`, `Disarmed from Away`, `Armed Stay`, and `Disarmed from Stay`, without a redundant `Open/Close by User` suffix. Standard CID definitions remain in the metadata; raw payloads, partition and user details remain in the formatted output. Generic and DSC CID 401 events still leave the arm mode unspecified.
+
 > **Note:** `users.json` is optional and is not created automatically. Use `--usersPath` to point to a different file. Changes are detected automatically after saving; restarting is not required. Invalid updates, duplicate normalized IDs, or a temporarily missing file leave the last valid mapping in use and log a warning.
+
+Startup output and the log file report the configured users path and loaded mapping count, distinguishing an empty mapping (`{}`), a missing file, and an invalid or unreadable file. A blank file is invalid JSON, not an empty mapping. The ntfy startup summary reports each resolved notification toggle and notes when delivery is disabled by a missing topic or skipped in dry-run mode.
 
 The following user-supplied Safewatch Pro 3000/VISTA-20P captures confirm user identification (these are not quick-arm captures):
 
