@@ -67,6 +67,7 @@ test.each([
   [{}, [], 'all'],
   [{ HEARTBEAT_CHANNEL: 'ntfy' }, [], 'ntfy'],
   [{ HEARTBEAT_CHANNEL: 'email' }, [], 'email'],
+  [{ HEARTBEAT_CHANNEL: '' }, [], 'all'],
   [{ HEARTBEAT_CHANNEL: 'ntfy' }, ['--heartbeatChannel=all'], 'all'],
   [{ HEARTBEAT_CHANNEL: 'all' }, ['--heartbeatChannel=EMAIL'], 'email']
 ])('heartbeat channel resolves CLI > environment > default (%j, %j)', (env, args, channel) => {

@@ -110,7 +110,7 @@ const EMAIL_FROM = argv.emailFrom || process.env.EMAIL_FROM || '';
 const EMAIL_TO = (argv.emailTo || process.env.EMAIL_TO || '').split(',').map(s => s.trim()).filter(Boolean);
 const RULES_PATH = argv.rulesPath;
 const HEARTBEAT_MINUTES = argv.heartbeatMinutes ?? (parseInt(process.env.HEARTBEAT_MINUTES, 10) || 0);
-const HEARTBEAT_CHANNEL = (argv.heartbeatChannel ?? process.env.HEARTBEAT_CHANNEL ?? 'all').toLowerCase();
+const HEARTBEAT_CHANNEL = (argv.heartbeatChannel || process.env.HEARTBEAT_CHANNEL || 'all').toLowerCase();
 const API_PORT = argv.apiPort || parseInt(process.env.API_PORT, 10) || 3000;
 const PANEL_TYPE_SETTING = String(argv.panelType || process.env.PANEL_TYPE || 'generic').trim().toLowerCase();
 const PANEL_TYPE = PANEL_TYPES.includes(PANEL_TYPE_SETTING) ? PANEL_TYPE_SETTING : 'generic';
