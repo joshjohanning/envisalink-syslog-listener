@@ -72,6 +72,7 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--rulesPath` | `./rules.json` | Path to alert rules config |
 | `--heartbeatMinutes` | `0` | Alert if no syslog activity for N minutes (0 = disabled) |
 | `--heartbeatChannel` | `all` | Heartbeat alert channel: `all`, `email`, or `ntfy` |
+| `--panelType` | `generic` | Alarm panel type for CID labels: `generic`, `honeywell`, or `dsc` (or env `PANEL_TYPE`). See [Contact ID events](#contact-id-events) |
 | `--apiPort` | `3000` | HTTP port for the bypass API server |
 | `--bypassPath` | `./bypasses.json` | Path to bypass persistence file |
 
@@ -179,7 +180,8 @@ Requires Mailgun for `email`/`both` actions, and `--NTFY_TOPIC` for `ntfy`/`both
 Temporarily suppress alert notifications for specific zones via an HTTP API. Useful when you intentionally leave a zone open (e.g., airing out the garage) and don't want repeated alerts.
 
 When a zone is bypassed:
-- Alert rules (email/ntfy) are **suppressed**
+- Zone-open and open-duration alert notifications (email/ntfy) are **suppressed**
+- Alarm notifications are **never** suppressed
 - Log file entries and Google Sheets logging **continue normally**
 - A log entry notes that the alert was suppressed due to bypass
 
@@ -414,9 +416,46 @@ The EnvisaLink 4 has a built-in syslog client that sends zone events over UDP. T
 Events captured include:
 
 - **Zone events** -- open, close, alarm, trouble, tamper, restore
-- **Arm/disarm** -- via CID (Contact ID) events, including which user and partition
+- **Arm/disarm** -- via CID (Contact ID) events, including which user and partition (e.g., `Armed`, `Armed Away`, `Armed Stay`, `Disarmed`)
+- **Walk test** -- CID 607 is logged as `Walk Test Started` / `Walk Test Ended`
 - **Alarm events** -- fire, burglary, panic, medical, and more
-- **CID events** -- parsed from Ademco Contact ID protocol codes
+- **Troubles and low batteries** -- e.g., `Loss of Supervision (RF)`, `RF Sensor Low Battery`, `AC Power Loss`; restores (qualifier 3) are logged as `... Restored`
+- **CID events** -- parsed from Ademco Contact ID protocol codes (see below)
+
+### Contact ID events
+
+CID definitions live in [`cid-events.js`](cid-events.js), the single source of truth for each code's description, category (alarm, trouble, battery, arming, test, ...), and identifier type. Descriptions and identifier types follow SIA DC-05 (Ademco Contact ID):
+
+- **Zone** identifiers on sensor events (e.g., alarms, RF supervision 381, RF low battery 384, bypass 570) are shown with the zone's friendly name. An identifier of `000` is never mapped to a zone.
+- **Zone** identifiers on system events (e.g., AC loss 301, system battery 302, expansion module 333, periodic test 602) are still zone-type per DC-05, but the number can identify the panel, a module, a receiver, or a communication path rather than a sensor. They are shown as `system zone N` and are never mapped to zone names.
+- **User** identifiers are shown as `user N` (e.g., arm/disarm, duress 121, cancel 406, walk test 607).
+- **Unknown** codes keep their raw identifier (`identifier N`) without being labeled as a user or zone.
+
+Qualifier `1` is a new event (or a disarm for open/close codes), `3` is a restore (or an arm), and `6` is a previously reported condition that is still present (a status report, per [SIA DC-05-1999.09 section 4.1.2.2](https://voip-sip-sdk.com/attachments/583/contact_id.pdf#page=13)). A still-present alarm is logged as `Alarm (Still Present)` and does not send a new alarm notification.
+
+#### Panel type
+
+Contact ID does not define the arming mode for every open/close code, so `--panelType` (or `PANEL_TYPE`) controls manufacturer-specific interpretations. Generic and DSC currently share the same interpretation.
+
+| Code | Description (DC-05) | `generic` / `dsc` | `honeywell` |
+|---|---|---|---|
+| 400 | Open/Close | `Armed` / `Disarmed` (DSC special closing, e.g. quick arm, uses identifier `000`) | `Armed` / `Disarmed` |
+| 401 | Open/Close by User | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA AWAY or MAXIMUM) |
+| 403 | Automatic Open/Close | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA scheduled AWAY) |
+| 408 | Quick Arm | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA Quick Arm AWAY) |
+| 409 | Keyswitch Open/Close | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA keyswitch AWAY) |
+| 441 | Armed STAY | `Armed Stay` / `Disarmed` | `Armed Stay` / `Disarmed` (VISTA STAY, INSTANT, or NIGHT-STAY) |
+| 442 | Keyswitch Armed STAY | `Armed Stay` / `Disarmed` | `Armed Stay` / `Disarmed` |
+
+> **Note:** Honeywell VISTA panels cannot distinguish AWAY from MAXIMUM, or STAY from INSTANT and NIGHT-STAY, using these Contact ID codes alone. NIGHT-STAY reporting as 441 was verified empirically on a Honeywell Safewatch Pro 3000 (VISTA-20P) through EVL4 syslog; it is not documented as guaranteed on every panel. Code 443 is not defined in SIA DC-05 and is logged as `CID 443`. Late, deferred, and exception open/close codes (404, 405, 450-452, 456) are logged with `(Opening)` / `(Closing)` rather than as arm/disarm events.
+
+#### Which codes reach syslog
+
+Supporting a CID code does not mean the EVL4 will send it via syslog. Availability depends on the alarm panel, its reporting configuration, EnvisaLink firmware, and syslog support.
+
+- **Observed through EVL4 syslog** (Honeywell VISTA-20P): 401 and 441 arm/disarm, 607 walk test start/end, and 123 audible panic.
+- **Documented but not yet observed through EVL4 syslog:** all other codes in [`cid-events.js`](cid-events.js). Zone bypass (570) is known not to be sent via syslog.
+- **Manufacturer-specific interpretations** are limited to the `honeywell` panel type above and DSC special closing notes, sourced from the [Honeywell VISTA-15P/20P programming guide](https://www.alarmgrid.com/documents/honeywell-vista-15p-vista-20p-program-guide-dated-03-15-rev-b) and [DSC PowerSeries installation manual](https://dscbg.com/wp-content/uploads/2023/10/pc1864-install-manual-en.pdf).
 
 ### Duplicate alarm notifications
 
@@ -428,6 +467,6 @@ When an alarm is triggered (e.g., keypad panic), the EVL4 typically sends **mult
 
 The CID restore (qualifier 3) is classified as `Alarm Restore` and does **not** trigger alarm notifications. However, messages 1 and 2 both trigger notifications since they are genuinely separate syslog messages from the EVL4. This means you may receive **2 emails and/or 2 ntfy notifications** for a single alarm event. This is by design -- alarms are rare and critical, so it's better to over-notify than risk missing one.
 
-> **Note:** DSC panels use virtual zones for keypad-initiated panic events: zone 095 (fire), 096 (aux/medical), and 099 (police/audible). These are not physical sensor zones.
+> **Note:** On Honeywell VISTA panels, keypad emergency keys report as zones 95, 96, and 99. The [Honeywell VISTA programming guide](https://www.alarmgrid.com/documents/honeywell-vista-series-programming-guide/) documents them as emergency keypad zones in `*56`, with their key assignments in `*57`. These are not physical sensor zones, and the alarm type each key sends depends on the zone type programmed for it. DSC PowerSeries panels report keypad Fire/Auxiliary/Panic keys with identifier `000` instead.
 
 See [tpi-vs-syslog.md](tpi-vs-syslog.md) for a detailed comparison of syslog vs. TPI capabilities.

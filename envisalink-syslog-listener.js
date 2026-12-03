@@ -30,6 +30,7 @@
 //     --rulesPath         Path to alert rules config (default: ./rules.json)
 //     --heartbeatMinutes  Alert if no syslog activity for N minutes (0 = disabled)
 //     --heartbeatChannel  Heartbeat alert channel: all, email, ntfy (default: all)
+//     --panelType         Panel type for CID labels: generic, honeywell, dsc (or env PANEL_TYPE)
 //
 // Note: Port 514 requires root/sudo. Alternatively, use a higher port and
 //       redirect with iptables:
@@ -46,6 +47,7 @@ const { isDeepStrictEqual } = require('util');
 const yargs = require('yargs/yargs');
 const { hideBin } = require('yargs/helpers');
 const { parseSyslogMessage, getZoneName } = require('./parser');
+const { PANEL_TYPES } = require('./cid-events');
 const { parseZonesConfig, watchZonesConfig } = require('./zone-config');
 const { parseRulesConfig } = require('./rules-config');
 const BypassServer = require('./bypass-server');
@@ -69,6 +71,7 @@ const argv = yargs(hideBin(process.argv))
   .option('heartbeatMinutes', { type: 'number', default: 0, describe: 'Alert if no syslog activity for this many minutes (0 = disabled)' })
   .option('heartbeatChannel', { type: 'string', default: 'all', describe: 'Heartbeat alert channel: all, email, ntfy (default: all)' })
   .option('apiPort', { type: 'number', describe: 'HTTP port for the bypass API server (default: 3000)' })
+  .option('panelType', { type: 'string', describe: 'Alarm panel type for CID labels: generic, honeywell, dsc (default: generic)' })
   .option('bypassPath', { type: 'string', describe: 'Path to bypass persistence file (default: ./bypasses.json)' })
   .argv;
 
@@ -93,6 +96,8 @@ const RULES_PATH = argv.rulesPath;
 const HEARTBEAT_MINUTES = argv.heartbeatMinutes || parseInt(process.env.HEARTBEAT_MINUTES, 10) || 0;
 const HEARTBEAT_CHANNEL = (argv.heartbeatChannel || process.env.HEARTBEAT_CHANNEL || 'all').toLowerCase();
 const API_PORT = argv.apiPort || parseInt(process.env.API_PORT, 10) || 3000;
+const PANEL_TYPE_SETTING = String(argv.panelType || process.env.PANEL_TYPE || 'generic').trim().toLowerCase();
+const PANEL_TYPE = PANEL_TYPES.includes(PANEL_TYPE_SETTING) ? PANEL_TYPE_SETTING : 'generic';
 const BYPASS_PATH = argv.bypassPath || process.env.BYPASS_PATH || path.join(__dirname, 'bypasses.json');
 
 // Optional mailgun setup -- only require if we need it
@@ -210,7 +215,7 @@ function getZoneNameLocal(zoneNumber) {
 // ---- Syslog message parsing ----
 
 function parseMessage(raw) {
-  return parseSyslogMessage(raw, zones);
+  return parseSyslogMessage(raw, zones, { panelType: PANEL_TYPE });
 }
 
 // ---- Email ----
@@ -637,13 +642,13 @@ server.on('message', async (msg, rinfo) => {
 
   await sheetsPost;
 
-  // Send email alerts based on configuration (skip if zone is bypassed)
+  // Bypasses only quiet zone-open notifications; alarms always alert.
   const zoneBypassedForAlerts = parsed.zone !== null && bypassServer.isBypassed(String(parsed.zone));
-  if (zoneBypassedForAlerts && (parsed.event === 'Alarm' || (EMAIL_ON_OPEN && parsed.event === 'Zone Open'))) {
+  if (zoneBypassedForAlerts && EMAIL_ON_OPEN && parsed.event === 'Zone Open') {
     logToFile(`Alert suppressed (bypass active): ${parsed.event} for ${parsed.zoneName}`);
   }
 
-  if (parsed.event === 'Alarm' && !zoneBypassedForAlerts) {
+  if (parsed.event === 'Alarm') {
     if (EMAIL_ON_ALARM) {
       await sendAlert(
         `🚨 EnvisaLink Alarm: ${parsed.zoneName || 'System'}`,
@@ -673,6 +678,10 @@ server.on('listening', () => {
   console.log(`EnvisaLink syslog listener started on UDP port ${addr.port}`);
   console.log(`Logging to: ${LOG_PATH}`);
   console.log(`Zones config: ${ZONES_PATH} (${Object.keys(zones).length} zone(s) loaded)`);
+  if (PANEL_TYPE !== PANEL_TYPE_SETTING) {
+    logToFile(`Unknown panel type "${PANEL_TYPE_SETTING}" -- using generic CID labels (valid: ${PANEL_TYPES.join(', ')})`);
+  }
+  console.log(`Panel type: ${PANEL_TYPE}`);
   if (mg) {
     if (EMAIL_FROM && EMAIL_TO.length > 0) {
       console.log(`Mailgun: configured (from: ${EMAIL_FROM}, to: ${EMAIL_TO.join(', ')})`);
