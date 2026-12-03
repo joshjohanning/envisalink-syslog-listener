@@ -98,6 +98,8 @@ nano zones.json
 
 > **Note:** Zone-name changes are detected automatically after saving `zones.json`; restarting the app or service is not required. Invalid or temporarily unavailable files leave the last valid mapping in use.
 
+Numeric keys in both `zones.json` and `users.json` are normalized: `"04"` and `"004"` mean `"4"`. A file containing multiple keys for the same normalized number (e.g., `"04"` and `"4"`) is rejected rather than silently choosing one.
+
 ```json
 {
   "1": "Front Door",
@@ -129,11 +131,24 @@ nano users.json
 }
 ```
 
-> **Note:** User numbering depends on the panel. The sample follows Honeywell VISTA numbering (1 = installer, 2 = master). Classic DSC PowerSeries panels report the master code as user `40`. Arming without a code (e.g., quick arm) may report user `0`, meaning no specific user; it is logged without a user number unless you map `0`.
+> **Note:** User numbering depends on the panel. The sample follows Honeywell VISTA numbering (1 = installer, 2 = master). Classic DSC PowerSeries panels use master user `40`. No master number or quick-arm identity is hardcoded. Identifier `000` parses as `0` and may mean no specific user; it is omitted from the friendly message unless you explicitly map `"0"` (for example, to `"Unspecified user"`). It does not universally mean Quick Arm.
 
 The log entry then reads `Disarmed: CID Event: 1441010020 (Armed Stay/Disarmed, partition 1, user 2 (Master))`. Unmapped users are logged by number only.
 
-> **Note:** `users.json` is optional and is not created automatically. Use `--usersPath` to point to a different file. Changes are detected automatically after saving; restarting is not required.
+> **Note:** `users.json` is optional and is not created automatically. Use `--usersPath` to point to a different file. Changes are detected automatically after saving; restarting is not required. Invalid updates, duplicate normalized IDs, or a temporarily missing file leave the last valid mapping in use and log a warning.
+
+The following user-supplied Safewatch Pro 3000/VISTA-20P captures confirm user identification (these are not quick-arm captures):
+
+| CID payload | Observed action | User |
+|---|---|---|
+| `3401010040` | AWAY armed | 4 (HomeKit) |
+| `3441010040` | NIGHT-STAY armed | 4 (HomeKit) |
+| `1441010020` | Disarmed | 2 (Master) |
+| `1401010020` | Disarmed | 2 (Master) |
+| `1607010010` | Walk Test Started | 1 (Installer) |
+| `3607010020` | Walk Test Ended | 2 (Master) |
+
+CID `441` alone does not distinguish regular STAY, NIGHT-STAY, or INSTANT. Honeywell documents Quick Arm AWAY as CID `408` and Quick Arm STAY as `441`. Classic DSC documents quick arming as a special closing, CID `400` with identifier `000`; actual DSC EVL4 syslog output and quick-arm identifiers on this VISTA installation remain unverified. Synthetic tests exercise configurable zero labels without claiming a captured quick-arm event.
 
 ## Alert Rules
 

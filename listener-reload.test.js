@@ -26,12 +26,13 @@ const mockHttps = `
   require(process.argv[1]);
 `;
 
-test('reloads names throughout the running listener without resetting alert or bypass state', async () => {
+test('reloads zone and user names, retaining valid mappings and alert/bypass state', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'listener-reload-'));
   const zonesPath = path.join(directory, 'zones.json');
   const logPath = path.join(directory, 'listener.log');
   const requestsPath = path.join(directory, 'requests.jsonl');
   const rulesPath = path.join(directory, 'rules.json');
+  const usersPath = path.join(directory, 'users.json');
   let listener;
   let output = '';
 
@@ -39,6 +40,11 @@ test('reloads names throughout the running listener without resetting alert or b
     const temporaryPath = path.join(directory, 'zones.tmp');
     fs.writeFileSync(temporaryPath, JSON.stringify(zones));
     fs.renameSync(temporaryPath, zonesPath);
+  };
+  const writeUsers = value => {
+    const temporaryPath = path.join(directory, 'users.tmp');
+    fs.writeFileSync(temporaryPath, typeof value === 'string' ? value : JSON.stringify(value));
+    fs.renameSync(temporaryPath, usersPath);
   };
   const log = () => fs.existsSync(logPath) ? fs.readFileSync(logPath, 'utf8') : '';
   const requests = () => fs.existsSync(requestsPath)
@@ -63,6 +69,7 @@ test('reloads names throughout the running listener without resetting alert or b
 
   try {
     writeZones({ '2': 'Back Door', '3': 'Garage Door' });
+    writeUsers({ '04': 'HomeKit' });
     fs.writeFileSync(rulesPath, JSON.stringify([{
       zone: '2', condition: 'open_duration', minutes: 0.05,
       action: 'ntfy', repeatInterval: 0.04, maxRepeats: 1
@@ -71,7 +78,7 @@ test('reloads names throughout the running listener without resetting alert or b
     listener = spawn(process.execPath, [
       '-e', mockHttps, path.join(__dirname, 'envisalink-syslog-listener.js'),
       '--port=0', `--apiPort=${apiPort}`, `--zonesPath=${zonesPath}`,
-      `--rulesPath=${rulesPath}`, `--logPath=${logPath}`,
+      `--rulesPath=${rulesPath}`, `--usersPath=${usersPath}`, `--logPath=${logPath}`,
       `--bypassPath=${path.join(directory, 'bypasses.json')}`, '--debug'
     ], {
       env: {
@@ -88,6 +95,35 @@ test('reloads names throughout the running listener without resetting alert or b
       && output.includes('Bypass API server listening'), 'listener startup');
     const udpPort = Number(output.match(/listener started on UDP port (\d+)/)[1]);
     const bypass = await request(apiPort, 'POST', '/bypass/3');
+
+    // User-supplied VISTA capture: Away armed by HomeKit (user 4).
+    const assertUser = async name => {
+      const requestOffset = requests().length;
+      const logOffset = log().length;
+      await sendMessage(udpPort, 'CID Event: 3401010040');
+      await waitFor(() => requests().slice(requestOffset).some(entry => {
+        if (entry.hostname !== 'sheets.test') return false;
+        const payload = JSON.parse(entry.payload);
+        return payload.raw.includes('3401010040') && payload.message.includes(`user 4 (${name})`);
+      }) && log().slice(logOffset).includes(`user 4 (${name})`), `user mapping ${name}`);
+    };
+    await assertUser('HomeKit');
+    writeUsers({ '4': 'Automation' });
+    await waitFor(() => log().includes('Reloaded 1 user(s)'), 'user reload');
+    await assertUser('Automation');
+    for (const invalid of ['{', '{"4":null}', '{"04":"First","4":"Second"}']) {
+      const before = (log().match(/Retaining the last valid user mapping/g) || []).length;
+      writeUsers(invalid);
+      await waitFor(() => (log().match(/Retaining the last valid user mapping/g) || []).length > before,
+        'invalid user mapping warning');
+      await assertUser('Automation');
+    }
+    fs.unlinkSync(usersPath);
+    await waitFor(() => log().includes('ENOENT'), 'missing user mapping warning');
+    await assertUser('Automation');
+    writeUsers({ '4': 'HomeKit Restored' });
+    await waitFor(() => (log().match(/Reloaded 1 user\(s\)/g) || []).length === 2, 'user reload recovery');
+    await assertUser('HomeKit Restored');
 
     await sendMessage(udpPort, 'Zone Open: 2');
     await waitFor(() => log().includes('Timer set: Back Door') && sheetsEvent('Zone Open', 'Back Door'), 'initial open');

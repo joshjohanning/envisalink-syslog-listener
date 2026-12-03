@@ -7,13 +7,19 @@ function parseNumberNameMap(raw, label) {
     throw new Error(`${label} configuration must be a JSON object`);
   }
 
+  const normalized = {};
   for (const [key, name] of Object.entries(mapping)) {
     if (!/^\d+$/.test(key) || typeof name !== 'string' || name.trim() === '') {
       throw new Error(`invalid ${label} mapping for "${key}"`);
     }
+    const canonicalKey = key.replace(/^0+(?=\d)/, '');
+    if (Object.hasOwn(normalized, canonicalKey)) {
+      throw new Error(`duplicate ${label} mapping for "${canonicalKey}"`);
+    }
+    normalized[canonicalKey] = name;
   }
 
-  return mapping;
+  return normalized;
 }
 
 function parseZonesConfig(raw) {

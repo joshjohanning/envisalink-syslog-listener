@@ -141,7 +141,6 @@ try {
       logToFile(`Reloaded ${Object.keys(users).length} user(s) from ${USERS_PATH}`);
     },
     onError: (err) => {
-      if (err.code === 'ENOENT') return;
       logToFile(`Warning: Could not reload users file (${USERS_PATH}): ${err.message}. Retaining the last valid user mapping.`);
     }
   });

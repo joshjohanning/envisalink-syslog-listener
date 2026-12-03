@@ -10,6 +10,25 @@ describe('parseUsersConfig', () => {
   });
 });
 
+describe.each([
+  ['user', parseUsersConfig],
+  ['zone', parseZonesConfig]
+])('numeric %s mapping keys', (label, parseConfig) => {
+  test('normalizes padded keys, including zero', () => {
+    expect(parseConfig('{"004":"HomeKit","000":"Unspecified"}')).toEqual({
+      '4': 'HomeKit', '0': 'Unspecified'
+    });
+  });
+
+  test.each([
+    '{"04":"First","4":"Second"}',
+    '{"4":"First","04":"Second"}',
+    '{"00":"First","0":"Second"}'
+  ])('rejects duplicate normalized IDs in %s', raw => {
+    expect(() => parseConfig(raw)).toThrow(`duplicate ${label} mapping`);
+  });
+});
+
 describe('parseZonesConfig', () => {
   test('parses valid zone mappings', () => {
     expect(parseZonesConfig('{"2":"Back Door"}')).toEqual({ '2': 'Back Door' });

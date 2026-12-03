@@ -342,10 +342,31 @@ describe('parseSyslogMessage - CID events', () => {
     expect(result.message).toBe('CID Event: 1441010020 (Armed Stay/Disarmed, partition 1, user 2 (Josh))');
   });
 
-  test('adds mapped name for user zero', () => {
-    const result = parseSyslogMessage('CID Event: 3442010000', testZones, { '0': 'Quick arm' });
-    expect(result.userName).toBe('Quick arm');
-    expect(result.message).toContain('user 0 (Quick arm)');
+  test('supports an explicit zero label on a synthetic CID 401 event, without inferring quick arm', () => {
+    const result = parseSyslogMessage('CID Event: 3401010000', testZones, { '0': 'Unspecified user' });
+    expect(result.userName).toBe('Unspecified user');
+    expect(result.message).toContain('user 0 (Unspecified user)');
+    expect(result.message).not.toContain('Quick');
+  });
+
+  test('does not infer an identity for an unmapped zero identifier (synthetic CID 401)', () => {
+    const result = parseSyslogMessage('CID Event: 3401010000', testZones, { '2': 'Master' });
+    expect(result.userName).toBeUndefined();
+    expect(result.message).not.toContain('user 0');
+    expect(result.message).not.toContain('Master');
+  });
+
+  test.each([
+    ['3401010040', 4, 'HomeKit'],
+    ['3441010040', 4, 'HomeKit'],
+    ['1441010020', 2, 'Master'],
+    ['1401010020', 2, 'Master']
+  ])('maps user on supplied Safewatch Pro 3000/VISTA-20P capture %s', (cid, user, name) => {
+    const result = parseSyslogMessage(`CID Event: ${cid}`, testZones, { '2': 'Master', '4': 'HomeKit' });
+    expect(result.user).toBe(user);
+    expect(result.userName).toBe(name);
+    expect(result.message).toContain(`user ${user} (${name})`);
+    expect(result.raw).toBe(`CID Event: ${cid}`);
   });
 
   test('leaves unmapped users as numbers', () => {
