@@ -122,9 +122,14 @@ nano users.json
 {
   "1": "Installer",
   "2": "Master",
-  "3": "Guest"
+  "3": "Partition 1 Master",
+  "4": "Josh",
+  "5": "Jane",
+  "33": "Partition 2 Master"
 }
 ```
+
+> **Note:** User numbering depends on the panel. The sample follows Honeywell VISTA numbering (1 = installer, 2 = master). Classic DSC PowerSeries panels report the master code as user `40`. Arming without a code (e.g., quick arm) may report user `0`, meaning no specific user; it is logged without a user number unless you map `0`.
 
 The log entry then reads `Disarmed: CID Event: 1441010020 (Armed Stay/Disarmed, partition 1, user 2 (Master))`. Unmapped users are logged by number only.
 
