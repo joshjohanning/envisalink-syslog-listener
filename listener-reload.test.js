@@ -1,10 +1,11 @@
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const dgram = require('dgram');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { CID_EVENTS } = require('./cid-events');
 
 const mockHttps = `
   const https = require('https');
@@ -14,11 +15,16 @@ const mockHttps = `
     const request = new EventEmitter();
     let payload = '';
     request.write = chunk => { payload += chunk; };
-    request.end = () => {
+    request.end = chunk => {
+      if (chunk) payload += chunk;
       fs.appendFileSync(process.env.TEST_REQUEST_LOG, JSON.stringify({
-        hostname: options.hostname, title: options.headers.Title, payload
+        hostname: options.hostname, title: options.headers.Title, priority: options.headers.Priority, payload
       }) + '\\n');
-      setTimeout(() => callback({ statusCode: 200, headers: {}, resume() {} }),
+      const response = new EventEmitter();
+      response.statusCode = Number(process.env.TEST_RESPONSE_STATUS || 200);
+      response.headers = {};
+      response.resume = () => response.emit('end');
+      setTimeout(() => callback(response),
         Number(process.env.TEST_RESPONSE_DELAY || 0));
     };
     return request;
@@ -84,7 +90,8 @@ test('reloads zone and user names, retaining valid mappings and alert/bypass sta
       env: {
         ...process.env,
         MAILGUN_API_KEY: '', MAILGUN_DOMAIN: '', EMAIL_FROM: '', EMAIL_TO: '',
-        NTFY_TOPIC: 'zone-reload-test', NTFY_ON_ALARM: 'true', HEARTBEAT_MINUTES: '0',
+        NTFY_TOPIC: 'zone-reload-test', NTFY_ON_ALARM: 'true',
+        NTFY_ON_TROUBLE: 'true', NTFY_ON_LOW_BATTERY: 'true', HEARTBEAT_MINUTES: '0',
         GOOGLE_SHEETS_WEBHOOK: 'https://sheets.test/events', TEST_REQUEST_LOG: requestsPath
       }
     });
@@ -149,6 +156,14 @@ test('reloads zone and user names, retaining valid mappings and alert/bypass sta
     await sendMessage(udpPort, 'Alarm Zone: 2');
     await waitFor(() => sheetsEvent('Alarm', 'Kitchen Back Door')
       && ntfyRequest('Alarm: Kitchen Back Door'), 'updated alarm');
+    await sendMessage(udpPort, 'CID Event: 1381010020');
+    await sendMessage(udpPort, 'CID Event: 1384010030');
+    await sendMessage(udpPort, 'CID Event: 1302010000');
+    await waitFor(() => ntfyRequest('Trouble: Kitchen Back Door')
+      && ntfyRequest('Low Battery: System')
+      && ntfyRequest('Low Battery: New Garage Door'),
+    'trouble and low battery notifications');
+    expect(ntfyRequest('Low Battery: New Garage Door').priority).toBe('default');
 
     await sendMessage(udpPort, 'Alarm Zone: 3');
     await waitFor(() => ntfyRequest('Alarm: New Garage Door'), 'plain alarm on bypassed zone still alerts');
@@ -193,9 +208,12 @@ const durationRule = (zone, settings = {}) => ({
 });
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function withRulesListener(initialRules, run, { dryRun = false, responseDelay = 0 } = {}) {
+async function withRulesListener(initialRules, run, {
+  dryRun = false, responseDelay = 0, responseStatus = 200, env = {}, args = [], users
+} = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'rules-reload-'));
   const zonesPath = path.join(directory, 'zones.json');
+  const usersPath = path.join(directory, 'users.json');
   const rulesPath = path.join(directory, 'rules.json');
   const logPath = path.join(directory, 'listener.log');
   const requestsPath = path.join(directory, 'requests.jsonl');
@@ -218,18 +236,22 @@ async function withRulesListener(initialRules, run, { dryRun = false, responseDe
   };
   try {
     fs.writeFileSync(zonesPath, JSON.stringify({ 2: 'Back Door', 3: 'Front Door', 4: 'Garage Door' }));
+    if (users !== undefined) fs.writeFileSync(usersPath, JSON.stringify(users));
     if (initialRules !== undefined) write(initialRules);
     const apiPort = await freePort();
     listener = spawn(process.execPath, [
       '-e', mockHttps, path.join(__dirname, 'envisalink-syslog-listener.js'),
       '--port=0', `--apiPort=${apiPort}`, `--zonesPath=${zonesPath}`,
-      `--rulesPath=${rulesPath}`, `--logPath=${logPath}`,
-      `--bypassPath=${path.join(directory, 'bypasses.json')}`, '--debug', `--dryRun=${dryRun}`
+      `--usersPath=${usersPath}`, `--rulesPath=${rulesPath}`, `--logPath=${logPath}`,
+      `--bypassPath=${path.join(directory, 'bypasses.json')}`, '--debug', `--dryRun=${dryRun}`,
+      ...args
     ], {
       env: {
         ...process.env, MAILGUN_API_KEY: '', MAILGUN_DOMAIN: '', EMAIL_FROM: '', EMAIL_TO: '',
         NTFY_TOPIC: 'rules-reload-test', HEARTBEAT_MINUTES: '0', GOOGLE_SHEETS_WEBHOOK: '',
-        TEST_REQUEST_LOG: requestsPath, TEST_RESPONSE_DELAY: String(responseDelay)
+        NTFY_ON_ALARM: 'true', NTFY_ON_TROUBLE: 'true', NTFY_ON_LOW_BATTERY: 'true',
+        TEST_REQUEST_LOG: requestsPath, TEST_RESPONSE_DELAY: String(responseDelay),
+        TEST_RESPONSE_STATUS: String(responseStatus), ...env
       }
     });
     listener.stdout.on('data', chunk => { output += chunk; });
@@ -239,6 +261,8 @@ async function withRulesListener(initialRules, run, { dryRun = false, responseDe
     const udpPort = Number(output.match(/listener started on UDP port (\d+)/)[1]);
     await run({
       log, waitFor, write, rulesPath,
+      requests: () => (fs.existsSync(requestsPath) ? fs.readFileSync(requestsPath, 'utf8') : '')
+        .trim().split('\n').filter(Boolean).map(JSON.parse),
       send: message => sendMessage(udpPort, message),
       api: (method, route) => request(apiPort, method, route),
       reload: async value => {
@@ -257,6 +281,201 @@ async function withRulesListener(initialRules, run, { dryRun = false, responseDe
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
+
+test('notification bypass suppresses routine alerts but never alarms or health alerts', async () => {
+  await withRulesListener([durationRule(2), durationRule(3)], async ({ send, log, waitFor, api, requests }) => {
+    await api('POST', '/bypass/2');
+    await send('Zone Open: 2');
+    await send('Zone Trouble: 2');
+    await send('Zone Tamper: 2');
+    await send('CID Event: 1381010020');
+    await send('CID Event: 1384010020');
+    await send('CID Event: 1302010000');
+    await send('Alarm Zone: 2');
+    await send('Zone Alarm: 2');
+    await send('Zone Open: 3');
+    await waitFor(() => log().includes('Alert rule triggered: Front Door'), 'unbypassed duration alert');
+    await waitFor(() => requests().filter(item => item.priority === 'high'
+      && decodeTitle(item.title).includes('Trouble:')).length === 3
+      && requests().filter(item => item.priority === 'max').length === 2
+      && requests().filter(item => item.priority === 'default').length === 2, 'critical alerts');
+    const titles = requests().map(item => decodeTitle(item.title));
+    expect(titles.filter(title => title.includes('Trouble: Back Door'))).toHaveLength(3);
+    for (const message of ['Zone Trouble: 2', 'Zone Tamper: 2', 'CID Event: 1381010020']) {
+      expect(requests().some(item => item.priority === 'high' && item.payload.includes(message))).toBe(true);
+    }
+    expect(titles.some(title => title.includes('Low Battery: Back Door'))).toBe(true);
+    expect(titles.some(title => title.includes('Low Battery: System'))).toBe(true);
+    expect(titles.filter(title => title.includes('Alarm: Back Door'))).toHaveLength(2);
+    expect(titles.some(title => title.includes('Back Door open'))).toBe(false);
+    expect(log()).toContain('Alert suppressed (bypass active): Back Door rule');
+    expect(log()).toContain('Alert suppressed (bypass active): Zone Open for Back Door');
+    expect(log()).not.toContain('skipping email: 🚪 Zone Opened: Back Door');
+    expect(log()).toContain('skipping email: 🚪 Zone Opened: Front Door');
+  }, { args: ['--emailOnOpen=true'] });
+});
+
+  test('routes every shared CID trouble, supervisory and battery category', async () => {
+    const cases = Object.entries(CID_EVENTS).filter(([, meta]) =>
+      ['trouble', 'supervisory', 'battery'].includes(meta.category));
+
+    await withRulesListener([], async ({ send, requests, waitFor }) => {
+      for (const [code, meta] of cases) {
+        const cid = `1${code}010020`;
+        await send(`CID Event: ${cid}`);
+        await waitFor(() => requests().some(item => item.payload.includes(cid)), `CID ${code} notification`);
+        const notification = requests().find(item => item.payload.includes(cid));
+        const battery = meta.category === 'battery';
+        const subject = meta.zoneKind === 'system'
+          ? (battery ? 'System' : meta.description)
+          : 'Back Door';
+        expect(notification.priority).toBe(battery ? 'default' : 'high');
+        expect(decodeTitle(notification.title)).toContain(`${battery ? 'Low Battery' : 'Trouble'}: ${subject}`);
+        expect(notification.payload).toContain(meta.description);
+        if (meta.zoneKind === 'system') {
+          expect(notification.payload).toContain('system zone 2');
+          expect(notification.payload).not.toContain('Back Door');
+        } else {
+          expect(notification.payload).toContain('zone 2');
+        }
+      }
+      expect(requests()).toHaveLength(cases.length);
+
+      await send('CID Event: 1384010000');
+      await waitFor(() => requests().some(item => item.payload.includes('1384010000')), 'unidentified sensor battery');
+      const unknownSensor = requests().find(item => item.payload.includes('1384010000'));
+      expect(decodeTitle(unknownSensor.title)).toContain('Low Battery: RF Sensor Low Battery');
+      expect(unknownSensor.payload).toContain('Zone: N/A');
+
+      await send('CID Event: 1121010020');
+      await waitFor(() => requests().some(item => item.payload.includes('1121010020')), 'mapped duress alarm');
+      const duress = requests().find(item => item.payload.includes('1121010020'));
+      expect(duress.priority).toBe('max');
+      expect(duress.payload).toContain('user 2 (Master)');
+      expect(duress.payload).not.toContain('Back Door');
+    }, { users: { 2: 'Master' } });
+  }, 20000);
+
+  test('logs CID restores and still-present reports without notifying, then alerts on new faults', async () => {
+    const messages = [
+      '1130010020', '3130010020', '6130010020', '2130010020', '1130010020',
+      '1110010020', '1120010020', '1374010020', '1143010020',
+      '1381010020', '3381010020', '6381010020', '2381010020', '1381010020',
+      '1384010020', '3384010020', '6384010020', '2384010020', '1384010020',
+      '3200010020', '6200010020', '1607010020', '3607010020'
+    ];
+    const expected = {
+      '1130010020': 2, '1110010020': 1, '1120010020': 1, '1374010020': 1,
+      '1143010020': 1, '1381010020': 2, '1384010020': 2
+    };
+
+    await withRulesListener([], async ({ send, log, requests, waitFor }) => {
+      for (const cid of messages) await send(`CID Event: ${cid}`);
+      await waitFor(() => log().includes('Walk Test Ended: CID Event: 3607010020')
+        && requests().length >= 10, 'CID event history and notifications');
+      await pause(100);
+
+      expect(requests()).toHaveLength(10);
+      for (const [cid, count] of Object.entries(expected)) {
+        expect(requests().filter(item => item.payload.includes(cid))).toHaveLength(count);
+      }
+      for (const cid of messages.filter(value => !Object.hasOwn(expected, value))) {
+        expect(requests().some(item => item.payload.includes(cid))).toBe(false);
+      }
+      expect(requests().filter(item => item.priority === 'max')).toHaveLength(6);
+      expect(requests().filter(item => item.priority === 'high')).toHaveLength(2);
+      expect(requests().filter(item => item.priority === 'default')).toHaveLength(2);
+      const moduleAlarm = requests().find(item => item.payload.includes('1143010020'));
+      expect(decodeTitle(moduleAlarm.title)).toContain('Alarm: System');
+      expect(moduleAlarm.payload).toContain('system zone 2');
+      expect(moduleAlarm.payload).not.toContain('Back Door');
+      expect(log()).toContain('Alarm Restore: Back Door -- CID Event: 3130010020');
+      expect(log()).toContain('Alarm (Still Present): Back Door -- CID Event: 6130010020');
+      expect(log()).toContain('Loss of Supervision (RF) Restored: Back Door -- CID Event: 3381010020');
+      expect(log()).toContain('Loss of Supervision (RF) (Still Present): Back Door -- CID Event: 6381010020');
+      expect(log()).toContain('RF Sensor Low Battery Restored: Back Door -- CID Event: 3384010020');
+      expect(log()).toContain('RF Sensor Low Battery (Still Present): Back Door -- CID Event: 6384010020');
+      expect(log()).toContain('Fire Supervisory (Still Present): Back Door -- CID Event: 6200010020');
+      expect(log()).toContain('Walk Test Started, partition 1, user 2 (Master)');
+      expect(log()).toContain('Walk Test Ended, partition 1, user 2 (Master)');
+    }, { users: { 2: 'Master' } });
+  }, 15000);
+
+test.each([
+  ['Alarm', 'NTFY_ON_ALARM', 'ntfyOnAlarm'],
+  ['Trouble', 'NTFY_ON_TROUBLE', 'ntfyOnTrouble'],
+  ['Low Battery', 'NTFY_ON_LOW_BATTERY', 'ntfyOnLowBattery']
+])('the %s toggle is independent and CLI overrides its environment value', async (disabled, name, flag) => {
+  const check = async (envValue, args, expectedDisabled) => {
+    await withRulesListener([], async ({ send, log, waitFor }) => {
+      await send('Alarm Zone: 2');
+      await send('Zone Trouble: 2');
+      await send('CID Event: 1301010020');
+      await send('CID Event: 1384010020');
+      await send('CID Event: 1302010020');
+      await send('Zone Close: 3');
+      const cases = [
+        ['Alarm', 'Alarm: Back Door'],
+        ['Trouble', 'Trouble: Back Door'],
+        ['Trouble', 'Trouble: AC Power Loss'],
+        ['Low Battery', 'Low Battery: Back Door'],
+        ['Low Battery', 'Low Battery: System']
+      ];
+      await waitFor(() => log().includes('Zone Close: Front Door') && cases
+        .filter(([kind]) => kind !== expectedDisabled)
+        .every(([, title]) => log().includes(title)), 'all messages processed');
+      for (const [kind, title] of cases) {
+        const pattern = new RegExp(`Would send ntfy: .*${title}`);
+        if (kind === expectedDisabled) expect(log()).not.toMatch(pattern);
+        else expect(log()).toMatch(pattern);
+      }
+    }, { dryRun: true, env: { [name]: envValue }, args });
+  };
+  await check('false', [], disabled);
+  await check('false', [`--${flag}=true`], null);
+  await check('true', [`--${flag}=false`], disabled);
+  await check('maybe', [`--${flag}=true`], null);
+});
+
+test('a failed ntfy publish is logged and subsequent syslog events are still processed', async () => {
+  await withRulesListener([], async ({ send, log, waitFor, requests }) => {
+    await send('Zone Trouble: 2');
+    await waitFor(() => log().includes('Failed to send ntfy: ntfy returned HTTP 503'), 'publish failure');
+    await send('Alarm Zone: 3');
+    await waitFor(() => requests().some(item => item.priority === 'max'), 'subsequent alarm publish');
+    await send('Zone Close: 3');
+    await waitFor(() => log().includes('Zone Close: Front Door'), 'continued syslog processing');
+    expect(log()).not.toContain('Sent ntfy:');
+  }, { responseStatus: 503 });
+});
+
+test('all notification categories default on when no toggle environment or flags are supplied', async () => {
+  await withRulesListener([], async ({ send, log, waitFor }) => {
+    await send('Alarm Zone: 2');
+    await send('Zone Trouble: 2');
+    await send('CID Event: 1384010020');
+    await waitFor(() => ['Alarm', 'Trouble', 'Low Battery'].every(kind =>
+      new RegExp(`Would send ntfy: .*${kind}: Back Door`).test(log())), 'default notifications');
+  }, {
+    dryRun: true,
+    env: { NTFY_ON_ALARM: undefined, NTFY_ON_TROUBLE: undefined, NTFY_ON_LOW_BATTERY: undefined }
+  });
+});
+
+test.each(['NTFY_ON_ALARM', 'NTFY_ON_TROUBLE', 'NTFY_ON_LOW_BATTERY'])(
+  'an invalid %s value reports a configuration error', name => {
+    const result = spawnSync(process.execPath, [path.join(__dirname, 'envisalink-syslog-listener.js')], {
+      env: {
+        ...process.env, NTFY_ON_ALARM: 'true', NTFY_ON_TROUBLE: 'true',
+        NTFY_ON_LOW_BATTERY: 'true', [name]: 'maybe'
+      },
+      encoding: 'utf8',
+      timeout: 5000
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(`${name} must be true/false`);
+  }
+);
 
 test('creates optional rules after startup, debounces writes, and retains valid rules on errors', async () => {
   await withRulesListener(undefined, async ({ send, log, waitFor, write, reload, rulesPath }) => {

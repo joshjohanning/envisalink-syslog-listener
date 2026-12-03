@@ -14,10 +14,15 @@ const mockHttps = `
     const request = new EventEmitter();
     let payload = '';
     request.write = chunk => { payload += chunk; };
-    request.end = () => {
+    request.end = chunk => {
+      if (chunk) payload += chunk;
       fs.appendFileSync(process.env.TEST_REQUEST_LOG, JSON.stringify({ hostname: options.hostname, payload }) + '\\n');
       const delay = options.hostname === 'sheets.test' && JSON.parse(payload).event === 'Zone Open' ? 1000 : 0;
-      setTimeout(() => callback({ statusCode: 200, headers: {}, resume() {} }), delay);
+      const response = new EventEmitter();
+      response.statusCode = 200;
+      response.headers = {};
+      response.resume = () => response.emit('end');
+      setTimeout(() => callback(response), delay);
     };
     return request;
   };

@@ -19,11 +19,14 @@
 //     --zonesPath         Path to zones.json (default: ./zones.json)
 //     --usersPath         Path to users.json (default: ./users.json)
 //     --debug             Enable debug logging to console (default: false)
-//     --dryRun            Skip sending emails (default: false)
+//     --dryRun            Skip emails, ntfy notifications and Google Sheets posts (default: false)
 //     --MAILGUN_API_KEY   Mailgun API key (or set env var)
 //     --MAILGUN_DOMAIN    Mailgun domain (or set env var)
 //     --emailOnOpen       Send email when a zone opens (default: false)
 //     --emailOnAlarm      Send email on alarm events (default: true)
+//     --ntfyOnAlarm       Send ntfy on alarm events (default: true)
+//     --ntfyOnTrouble     Send ntfy on trouble events, e.g. RF supervision loss (default: true)
+//     --ntfyOnLowBattery  Send ntfy on system or sensor low battery (default: true)
 //     --emailFrom         From address for email alerts (or set env var EMAIL_FROM)
 //     --emailTo           Comma-separated recipient list (or set env var EMAIL_TO)
 //     --GOOGLE_SHEETS_WEBHOOK  Google Apps Script URL for logging to Sheets
@@ -51,6 +54,7 @@ const { parseSyslogMessage, getZoneName } = require('./parser');
 const { PANEL_TYPES } = require('./cid-events');
 const { parseZonesConfig, parseUsersConfig, watchZonesConfig } = require('./zone-config');
 const { parseRulesConfig } = require('./rules-config');
+const { createNtfyPublisher } = require('./ntfy');
 const BypassServer = require('./bypass-server');
 
 const argv = yargs(hideBin(process.argv))
@@ -59,12 +63,14 @@ const argv = yargs(hideBin(process.argv))
   .option('zonesPath', { type: 'string', default: path.join(__dirname, 'zones.json'), describe: 'Path to zones.json' })
   .option('usersPath', { type: 'string', default: path.join(__dirname, 'users.json'), describe: 'Path to users.json (panel user number to name)' })
   .option('debug', { type: 'boolean', default: false, describe: 'Enable debug output' })
-  .option('dryRun', { type: 'boolean', default: false, describe: 'Skip sending emails' })
+  .option('dryRun', { type: 'boolean', default: false, describe: 'Skip emails, ntfy notifications and Google Sheets posts' })
   .option('MAILGUN_API_KEY', { type: 'string', default: '', describe: 'Mailgun API key' })
   .option('MAILGUN_DOMAIN', { type: 'string', default: '', describe: 'Mailgun domain' })
   .option('emailOnOpen', { type: 'boolean', default: false, describe: 'Send email when a zone opens' })
   .option('emailOnAlarm', { type: 'boolean', default: true, describe: 'Send email on alarm events' })
-  .option('ntfyOnAlarm', { type: 'boolean', default: true, describe: 'Send ntfy push notification on alarm events' })
+  .option('ntfyOnAlarm', { type: 'boolean', describe: 'Send ntfy push notification on alarm events (default: true)' })
+  .option('ntfyOnTrouble', { type: 'boolean', describe: 'Send ntfy push notification on trouble events (default: true)' })
+  .option('ntfyOnLowBattery', { type: 'boolean', describe: 'Send ntfy push notification on system or sensor low battery (default: true)' })
   .option('GOOGLE_SHEETS_WEBHOOK', { type: 'string', default: '', describe: 'Google Apps Script web app URL for logging to Google Sheets' })
   .option('NTFY_TOPIC', { type: 'string', default: '', describe: 'ntfy.sh topic for push notifications (e.g., my-envisalink-alerts)' })
   .option('emailFrom', { type: 'string', default: '', describe: 'From address for email alerts (e.g., "EnvisaLink <alerts@example.com>")' })
@@ -88,9 +94,16 @@ const MAILGUN_API_KEY = argv.MAILGUN_API_KEY || process.env.MAILGUN_API_KEY || '
 const MAILGUN_DOMAIN = argv.MAILGUN_DOMAIN || process.env.MAILGUN_DOMAIN || '';
 const EMAIL_ON_OPEN = argv.emailOnOpen;
 const EMAIL_ON_ALARM = argv.emailOnAlarm;
-const NTFY_ON_ALARM = process.env.NTFY_ON_ALARM !== undefined
-  ? ['1', 'true', 'yes', 'on'].includes(process.env.NTFY_ON_ALARM.toLowerCase())
-  : argv.ntfyOnAlarm;
+const envFlag = name => {
+  if (process.env[name] === undefined) return true;
+  const value = process.env[name].trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(value)) return true;
+  if (['0', 'false', 'no', 'off'].includes(value)) return false;
+  throw new Error(`${name} must be true/false, 1/0, yes/no or on/off`);
+};
+const NTFY_ON_ALARM = argv.ntfyOnAlarm ?? envFlag('NTFY_ON_ALARM');
+const NTFY_ON_TROUBLE = argv.ntfyOnTrouble ?? envFlag('NTFY_ON_TROUBLE');
+const NTFY_ON_LOW_BATTERY = argv.ntfyOnLowBattery ?? envFlag('NTFY_ON_LOW_BATTERY');
 const GOOGLE_SHEETS_WEBHOOK = argv.GOOGLE_SHEETS_WEBHOOK || process.env.GOOGLE_SHEETS_WEBHOOK || '';
 const NTFY_TOPIC = argv.NTFY_TOPIC || process.env.NTFY_TOPIC || '';
 const EMAIL_FROM = argv.emailFrom || process.env.EMAIL_FROM || '';
@@ -102,6 +115,9 @@ const API_PORT = argv.apiPort || parseInt(process.env.API_PORT, 10) || 3000;
 const PANEL_TYPE_SETTING = String(argv.panelType || process.env.PANEL_TYPE || 'generic').trim().toLowerCase();
 const PANEL_TYPE = PANEL_TYPES.includes(PANEL_TYPE_SETTING) ? PANEL_TYPE_SETTING : 'generic';
 const BYPASS_PATH = argv.bypassPath || process.env.BYPASS_PATH || path.join(__dirname, 'bypasses.json');
+const sendNtfy = createNtfyPublisher({
+  topic: NTFY_TOPIC, dryRun: DRY_RUN, debug: DEBUG, log: logToFile
+});
 
 // Optional mailgun setup -- only require if we need it
 let mg = null;
@@ -319,46 +335,6 @@ async function postToGoogleSheets(parsed) {
     if (DEBUG) logToFile('Posted to Google Sheets');
   } catch (err) {
     logToFile(`Failed to post to Google Sheets: ${err.message}`);
-  }
-}
-
-// ---- ntfy.sh push notifications ----
-
-async function sendNtfy(title, message, priority) {
-  if (!NTFY_TOPIC) return;
-  if (DRY_RUN) {
-    logToFile(`[DRY RUN] Would send ntfy: ${title}`);
-    return;
-  }
-
-  try {
-    const https = require('https');
-    const payload = message;
-    // RFC 2047 base64-encode title if it contains non-ASCII (e.g. emojis)
-    const encodedTitle = /[^\x00-\x7F]/.test(title)
-      ? `=?UTF-8?B?${Buffer.from(title, 'utf8').toString('base64')}?=`
-      : title;
-    await new Promise((resolve, reject) => {
-      const req = https.request({
-        hostname: 'ntfy.sh',
-        path: `/${encodeURIComponent(NTFY_TOPIC)}`,
-        method: 'POST',
-        headers: {
-          'Title': encodedTitle,
-          'Priority': priority || 'default',
-          'Tags': 'house'
-        }
-      }, (res) => {
-        res.resume();
-        resolve();
-      });
-      req.on('error', reject);
-      req.write(payload);
-      req.end();
-    });
-    if (DEBUG) logToFile(`Sent ntfy: ${title}`);
-  } catch (err) {
-    logToFile(`Failed to send ntfy: ${err.message}`);
   }
 }
 
@@ -677,7 +653,9 @@ server.on('message', async (msg, rinfo) => {
     logToFile(`Alert suppressed (bypass active): ${parsed.event} for ${parsed.zoneName}`);
   }
 
-  if (parsed.event === 'Alarm') {
+  const isNewCidEvent = parsed.qualifierType === 'new';
+  const isAlarm = parsed.event === 'Alarm' || /^Zone Alarm$/i.test(parsed.event);
+  if (isAlarm && (!parsed.eventCode || isNewCidEvent)) {
     if (EMAIL_ON_ALARM) {
       await sendAlert(
         `🚨 EnvisaLink Alarm: ${parsed.zoneName || 'System'}`,
@@ -691,6 +669,16 @@ server.on('message', async (msg, rinfo) => {
         'max'
       );
     }
+  }
+
+  const details = `Event: ${parsed.event}\nZone: ${parsed.zoneName || 'N/A'}\nMessage: ${parsed.message}\nTime: ${formatLocalTime(parsed.timestamp)}`;
+  const isTrouble = /^Zone (Trouble|Tamper)$/i.test(parsed.event)
+    || (isNewCidEvent && (parsed.category === 'trouble' || parsed.category === 'supervisory'));
+  if (isTrouble && NTFY_ON_TROUBLE) {
+    await sendNtfy(`⚠️ Trouble: ${parsed.zoneName || parsed.event}`, details, 'high');
+  } else if (isNewCidEvent && parsed.category === 'battery' && NTFY_ON_LOW_BATTERY) {
+    const subject = parsed.zoneName || (parsed.zoneKind === 'system' ? 'System' : parsed.event);
+    await sendNtfy(`🪫 Low Battery: ${subject}`, details, 'default');
   }
 
   if (EMAIL_ON_OPEN && parsed.event === 'Zone Open' && !zoneBypassedForAlerts) {

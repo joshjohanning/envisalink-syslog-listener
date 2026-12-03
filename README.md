@@ -60,12 +60,14 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--zonesPath` | `./zones.json` | Path to zone name mappings |
 | `--usersPath` | `./users.json` | Path to panel user name mappings (optional) |
 | `--debug` | `false` | Enable verbose console output |
-| `--dryRun` | `false` | Skip sending emails |
+| `--dryRun` | `false` | Skip emails, ntfy notifications and Google Sheets posts |
 | `--MAILGUN_API_KEY` | env var | Mailgun API key |
 | `--MAILGUN_DOMAIN` | env var | Mailgun domain |
 | `--emailOnOpen` | `false` | Send email when any zone opens |
 | `--emailOnAlarm` | `true` | Send email on alarm events |
 | `--ntfyOnAlarm` | `true` | Send ntfy push notification on alarm events |
+| `--ntfyOnTrouble` | `true` | Send ntfy push notifications on supervisory, system and sensor trouble events |
+| `--ntfyOnLowBattery` | `true` | Send ntfy push notification on system or wireless sensor low battery |
 | `--emailFrom` | env var | From address for email alerts (e.g., `"EnvisaLink <alerts@example.com>"`) |
 | `--emailTo` | env var | Comma-separated list of email recipients |
 | `--GOOGLE_SHEETS_WEBHOOK` | env var | Google Apps Script web app URL for logging to Sheets |
@@ -222,8 +224,8 @@ Requires Mailgun for `email`/`both` actions, and `--NTFY_TOPIC` for `ntfy`/`both
 Temporarily suppress alert notifications for specific zones via an HTTP API. Useful when you intentionally leave a zone open (e.g., airing out the garage) and don't want repeated alerts.
 
 When a zone is bypassed:
-- Zone-open and open-duration alert notifications (email/ntfy) are **suppressed**
-- Alarm notifications are **never** suppressed
+- Routine zone-open notifications and open-duration alert rules (email/ntfy) are **suppressed**
+- Security alarms and system-health notifications (trouble, tamper and low battery) are **never suppressed** by notification bypass
 - Log file entries and Google Sheets logging **continue normally**
 - A log entry notes that the alert was suppressed due to bypass
 
@@ -324,7 +326,25 @@ Or set it as an environment variable in the systemd service file:
 Environment=NTFY_TOPIC=my-envisalink-alerts
 ```
 
-> **Tip:** Your topic name is the only thing keeping notifications private. Use something unique and hard to guess.
+> **Privacy:** Unprotected ntfy topics depend on secrecy of the topic name; use a unique, hard-to-guess name. Authenticated/access-controlled topics can provide stronger protection. This listener currently publishes to ntfy.sh without authentication; it does not configure topic access controls.
+
+### What triggers ntfy
+
+| Event | Priority | Toggle (flag / env var) |
+| --- | --- | --- |
+| Alarm (burglary, fire, panic, etc.) | max (5) | `--ntfyOnAlarm` / `NTFY_ON_ALARM` |
+| Trouble or supervisory -- all CID codes in those categories, including AC power loss (301), siren trouble (321), module faults (333, 341), RF jamming (344), communication faults (351, 353, 354), fire trouble (373), supervision loss (381, 382), sensor trouble/tamper (380, 383), and plain-text `Zone Trouble`/`Zone Tamper` | high (4) | `--ntfyOnTrouble` / `NTFY_ON_TROUBLE` |
+| Low battery -- all CID codes in the battery category, including system (302, 309, 311), expansion module (338), and wireless sensor (384) | default (3) | `--ntfyOnLowBattery` / `NTFY_ON_LOW_BATTERY` |
+
+All three default to on when `NTFY_TOPIC` is configured. Each toggle is independent; explicit CLI flags override its environment variable, which overrides the default. For example, `--ntfyOnTrouble=false` disables trouble pushes without disabling alarms or low-battery pushes. Environment values accept `true`/`false`, `1`/`0`, `yes`/`no`, or `on`/`off` (case-insensitive); an invalid value fails startup unless a CLI flag overrides it.
+
+CID alarm, trouble, supervisory, and battery notifications are sent only for new events (qualifier `1`). Restores (qualifier `3`) and still-present reports (qualifier `6`) remain in the event history but do not send notifications or schedule reminders. A new event after a restore notifies normally. These security/system-health alerts still notify for [bypassed](#notification-bypass) zones; notification bypass only mutes routine zone-open and duration alerts.
+
+Availability of CID trouble and low-battery events depends on the alarm panel, reporting configuration, EnvisaLink firmware and syslog support. Not all documented Contact ID events have been verified through EnvisaLink syslog.
+
+Priorities follow the [ntfy publishing API](https://docs.ntfy.sh/publish/). Maximum priority does **not** guarantee iOS Critical Alerts or bypass Focus modes; delivery and sound depend on platform, app settings, permissions and connectivity.
+
+Publishing has a 10-second total timeout. Network errors, interrupted responses and non-2xx HTTP responses are logged as failures, not successes, without stopping syslog processing. Failed notifications are not automatically retried (which could duplicate delivery), and there is no persistent delivery queue. `--dryRun` logs intended sends without publishing. UTF-8 titles and messages are supported.
 
 ## Google Sheets Logging
 
@@ -473,7 +493,7 @@ CID definitions live in [`cid-events.js`](cid-events.js), the single source of t
 - **User** identifiers are shown as `user N` (e.g., arm/disarm, duress 121, cancel 406, walk test 607).
 - **Unknown** codes keep their raw identifier (`identifier N`) without being labeled as a user or zone.
 
-Qualifier `1` is a new event (or a disarm for open/close codes), `3` is a restore (or an arm), and `6` is a previously reported condition that is still present (a status report, per [SIA DC-05-1999.09 section 4.1.2.2](https://voip-sip-sdk.com/attachments/583/contact_id.pdf#page=13)). A still-present alarm is logged as `Alarm (Still Present)` and does not send a new alarm notification.
+Qualifier `1` is a new event (or a disarm for open/close codes), `3` is a restore (or an arm), and `6` is a previously reported condition that is still present (a status report, per [SIA DC-05-1999.09 section 4.1.2.2](https://voip-sip-sdk.com/attachments/583/contact_id.pdf#page=13)). Still-present alarms, troubles and battery conditions are logged but do not send new notifications.
 
 #### Panel type
 
@@ -508,6 +528,8 @@ When an alarm is triggered (e.g., keypad panic), the EVL4 typically sends **mult
 3. A CID restore when the alarm clears (e.g., `CID Event: 3123010990`)
 
 The CID restore (qualifier 3) is classified as `Alarm Restore` and does **not** trigger alarm notifications. However, messages 1 and 2 both trigger notifications since they are genuinely separate syslog messages from the EVL4. This means you may receive **2 emails and/or 2 ntfy notifications** for a single alarm event. This is by design -- alarms are rare and critical, so it's better to over-notify than risk missing one.
+
+The same is **potentially** possible for trouble notifications: `Zone Trouble: 011` and `CID Event: 1381010110` would each trigger a trouble push. This pairing has not been confirmed in actual captures. There is no cross-message deduplication: without a shared incident ID, suppressing nearby notifications could hide distinct genuine faults or alarms. Each new-event report remains eligible, including a new incident immediately after a restore.
 
 > **Note:** On Honeywell VISTA panels, keypad emergency keys report as zones 95, 96, and 99. The [Honeywell VISTA programming guide](https://www.alarmgrid.com/documents/honeywell-vista-series-programming-guide/) documents them as emergency keypad zones in `*56`, with their key assignments in `*57`. These are not physical sensor zones, and the alarm type each key sends depends on the zone type programmed for it. DSC PowerSeries panels report keypad Fire/Auxiliary/Panic keys with identifier `000` instead.
 
