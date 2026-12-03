@@ -17,6 +17,7 @@
 //     --port              UDP port to listen on (default: 514, requires sudo)
 //     --logPath           Path to the log file (default: ./envisalink-syslog-listener.log)
 //     --zonesPath         Path to zones.json (default: ./zones.json)
+//     --usersPath         Path to users.json (default: ./users.json)
 //     --debug             Enable debug logging to console (default: false)
 //     --dryRun            Skip sending emails (default: false)
 //     --MAILGUN_API_KEY   Mailgun API key (or set env var)
@@ -46,7 +47,7 @@ const { isDeepStrictEqual } = require('util');
 const yargs = require('yargs/yargs');
 const { hideBin } = require('yargs/helpers');
 const { parseSyslogMessage, getZoneName } = require('./parser');
-const { parseZonesConfig, watchZonesConfig } = require('./zone-config');
+const { parseZonesConfig, parseUsersConfig, watchZonesConfig } = require('./zone-config');
 const { parseRulesConfig } = require('./rules-config');
 const BypassServer = require('./bypass-server');
 
@@ -54,6 +55,7 @@ const argv = yargs(hideBin(process.argv))
   .option('port', { type: 'number', default: 514, describe: 'UDP port to listen on' })
   .option('logPath', { type: 'string', default: path.join(__dirname, 'envisalink-syslog-listener.log'), describe: 'Log file path' })
   .option('zonesPath', { type: 'string', default: path.join(__dirname, 'zones.json'), describe: 'Path to zones.json' })
+  .option('usersPath', { type: 'string', default: path.join(__dirname, 'users.json'), describe: 'Path to users.json (panel user number to name)' })
   .option('debug', { type: 'boolean', default: false, describe: 'Enable debug output' })
   .option('dryRun', { type: 'boolean', default: false, describe: 'Skip sending emails' })
   .option('MAILGUN_API_KEY', { type: 'string', default: '', describe: 'Mailgun API key' })
@@ -76,6 +78,7 @@ const argv = yargs(hideBin(process.argv))
 const PORT = argv.port;
 const LOG_PATH = argv.logPath;
 const ZONES_PATH = argv.zonesPath;
+const USERS_PATH = argv.usersPath;
 const DEBUG = argv.debug;
 const DRY_RUN = argv.dryRun;
 const MAILGUN_API_KEY = argv.MAILGUN_API_KEY || process.env.MAILGUN_API_KEY || '';
@@ -117,6 +120,33 @@ try {
   logToFile(`Loaded ${Object.keys(zones).length} zone(s) from ${ZONES_PATH}`);
 } catch (err) {
   logToFile(`Warning: Could not load zones file (${ZONES_PATH}): ${err.message}. Zone numbers will be used as-is.`);
+}
+
+// Load user names (optional - no auto-create; user numbers are used as-is if missing)
+let users = {};
+if (fs.existsSync(USERS_PATH)) {
+  try {
+    users = parseUsersConfig(fs.readFileSync(USERS_PATH, 'utf8'));
+    logToFile(`Loaded ${Object.keys(users).length} user(s) from ${USERS_PATH}`);
+  } catch (err) {
+    logToFile(`Warning: Could not load users file (${USERS_PATH}): ${err.message}. User numbers will be used as-is.`);
+  }
+}
+
+try {
+  watchZonesConfig(USERS_PATH, {
+    parseConfig: parseUsersConfig,
+    onReload: (updatedUsers) => {
+      users = updatedUsers;
+      logToFile(`Reloaded ${Object.keys(users).length} user(s) from ${USERS_PATH}`);
+    },
+    onError: (err) => {
+      if (err.code === 'ENOENT') return;
+      logToFile(`Warning: Could not reload users file (${USERS_PATH}): ${err.message}. Retaining the last valid user mapping.`);
+    }
+  });
+} catch (err) {
+  logToFile(`Warning: Could not watch users file (${USERS_PATH}): ${err.message}. Hot reload is unavailable.`);
 }
 
 // Load alert rules (optional - no auto-create)
@@ -210,7 +240,7 @@ function getZoneNameLocal(zoneNumber) {
 // ---- Syslog message parsing ----
 
 function parseMessage(raw) {
-  return parseSyslogMessage(raw, zones);
+  return parseSyslogMessage(raw, zones, users);
 }
 
 // ---- Email ----

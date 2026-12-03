@@ -100,6 +100,7 @@ function parseCID(cidStr) {
     event,
     partition,
     zoneOrUser,
+    isArmDisarm: isArm,
     description: codeInfo || `Unknown (${eventCode})`
   };
 }
@@ -133,10 +134,12 @@ function getZoneName(zones, zoneNumber) {
  *
  * @param {string} raw - The raw syslog message string
  * @param {Object} zones - Map of zone number (string) to friendly name
- * @returns {Object} Parsed result with event, zone, zoneName, message, raw
+ * @param {Object} [users] - Map of panel user number (string) to friendly name
+ * @returns {Object} Parsed result with event, zone, zoneName, user, userName, message, raw
  */
-function parseSyslogMessage(raw, zones) {
+function parseSyslogMessage(raw, zones, users) {
   zones = zones || {};
+  users = users || {};
 
   const result = {
     raw: raw.trim(),
@@ -222,7 +225,10 @@ function parseSyslogMessage(raw, zones) {
       result.event = cid.event;
       result.partition = cid.partition;
       result.user = cid.zoneOrUser;
-      const userStr = cid.zoneOrUser ? `, user ${cid.zoneOrUser}` : '';
+      // Only open/close (arm/disarm) codes carry a user number; other codes carry a zone.
+      const userName = cid.isArmDisarm ? users[String(cid.zoneOrUser)] : undefined;
+      if (userName) result.userName = userName;
+      const userStr = cid.zoneOrUser ? `, user ${cid.zoneOrUser}${userName ? ` (${userName})` : ''}` : '';
       const partStr = cid.partition ? `partition ${cid.partition}` : '';
       result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${userStr})`;
       return result;

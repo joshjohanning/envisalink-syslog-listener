@@ -1,7 +1,14 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { parseZonesConfig, watchZonesConfig } = require('./zone-config');
+const { parseZonesConfig, parseUsersConfig, watchZonesConfig } = require('./zone-config');
+
+describe('parseUsersConfig', () => {
+  test('parses valid user mappings and rejects invalid ones', () => {
+    expect(parseUsersConfig('{"2":"Josh"}')).toEqual({ '2': 'Josh' });
+    expect(() => parseUsersConfig('{"josh":"Josh"}')).toThrow(/invalid user mapping/);
+  });
+});
 
 describe('parseZonesConfig', () => {
   test('parses valid zone mappings', () => {

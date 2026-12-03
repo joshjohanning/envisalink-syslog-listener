@@ -333,6 +333,28 @@ describe('parseSyslogMessage - CID events', () => {
     const result = parseSyslogMessage(raw, testZones);
     expect(result.event).toBe('CID 999');
   });
+
+  test('adds mapped user name to arm/disarm events', () => {
+    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1441010020';
+    const result = parseSyslogMessage(raw, testZones, { '2': 'Josh' });
+    expect(result.user).toBe(2);
+    expect(result.userName).toBe('Josh');
+    expect(result.message).toBe('CID Event: 1441010020 (Armed Stay/Disarmed, partition 1, user 2 (Josh))');
+  });
+
+  test('leaves unmapped users as numbers', () => {
+    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3442010030';
+    const result = parseSyslogMessage(raw, testZones, { '2': 'Josh' });
+    expect(result.userName).toBeUndefined();
+    expect(result.message).toContain('user 3)');
+  });
+
+  test('does not map user names for non arm/disarm CID codes', () => {
+    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1130010020';
+    const result = parseSyslogMessage(raw, testZones, { '2': 'Josh' });
+    expect(result.userName).toBeUndefined();
+    expect(result.message).not.toContain('Josh');
+  });
 });
 
 // ---- parseCID: alarm restore ----

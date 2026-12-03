@@ -58,6 +58,7 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--port` | `514` | UDP port to listen on (514 requires `sudo`) |
 | `--logPath` | `./envisalink-syslog-listener.log` | Path to the log file |
 | `--zonesPath` | `./zones.json` | Path to zone name mappings |
+| `--usersPath` | `./users.json` | Path to panel user name mappings (optional) |
 | `--debug` | `false` | Enable verbose console output |
 | `--dryRun` | `false` | Skip sending emails |
 | `--MAILGUN_API_KEY` | env var | Mailgun API key |
@@ -107,6 +108,27 @@ nano zones.json
   "999": "Syslog Test Zone"
 }
 ```
+
+## User Configuration
+
+Arm/disarm CID events include the panel user number (e.g., `CID Event: 1441010020` is a disarm by user `2`). To log a friendly name with that number, copy `users.sample.json` to `users.json` and map user numbers to names:
+
+```sh
+cp users.sample.json users.json
+nano users.json
+```
+
+```json
+{
+  "1": "Installer",
+  "2": "Master",
+  "3": "Guest"
+}
+```
+
+The log entry then reads `Disarmed: CID Event: 1441010020 (Armed Stay/Disarmed, partition 1, user 2 (Master))`. Unmapped users are logged by number only.
+
+> **Note:** `users.json` is optional and is not created automatically. Use `--usersPath` to point to a different file. Changes are detected automatically after saving; restarting is not required.
 
 ## Alert Rules
 
