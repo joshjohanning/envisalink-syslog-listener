@@ -1,4 +1,5 @@
-const { parseSyslogMessage, getZoneName, parseCID } = require('./parser');
+const { parseSyslogMessage, getZoneName, parseCID, CID_EVENT_CODES } = require('./parser');
+const { CID_EVENTS, getIdentifierType, getEventCategory } = require('./cid-events');
 
 // Sample zones config for testing
 const testZones = {
@@ -235,49 +236,40 @@ describe('parseSyslogMessage - edge cases', () => {
 
 // ---- parseCID ----
 
+const HONEYWELL = { panelType: 'honeywell' };
+const DSC = { panelType: 'dsc' };
+const evl = (cid, zones, options) => parseSyslogMessage(`<166>ENVISALINK[001C2A02BB1F]:  CID Event: ${cid}`, zones || testZones, options);
+
 describe('parseCID', () => {
-  test('parses Armed Stay (qualifier 3, code 441)', () => {
+  test('parses fields and classification metadata', () => {
     const cid = parseCID('3441010020');
-    expect(cid.event).toBe('Armed Stay');
-    expect(cid.qualifier).toBe('3');
-    expect(cid.eventCode).toBe('441');
-    expect(cid.partition).toBe(1);
-    expect(cid.zoneOrUser).toBe(2);
-  });
-
-  test('parses Disarmed from Stay (qualifier 1, code 441)', () => {
-    const cid = parseCID('1441010020');
-    expect(cid.event).toBe('Disarmed');
-    expect(cid.partition).toBe(1);
-    expect(cid.zoneOrUser).toBe(2);
-  });
-
-  test('parses Armed Away (qualifier 3, code 442)', () => {
-    const cid = parseCID('3442010010');
-    expect(cid.event).toBe('Armed Away');
-  });
-
-  test('parses Armed Night (qualifier 3, code 443)', () => {
-    const cid = parseCID('3443010010');
-    expect(cid.event).toBe('Armed Night');
+    expect(cid).toMatchObject({
+      qualifier: '3',
+      qualifierType: 'restore',
+      eventCode: '441',
+      event: 'Armed Stay',
+      category: 'arming',
+      partition: 1,
+      identifier: 2,
+      identifierType: 'user',
+      zoneOrUser: 2,
+      isZone: false,
+      armMode: 'Stay'
+    });
   });
 
   test('parses fire alarm (code 110)', () => {
     const cid = parseCID('1110010050');
     expect(cid.event).toBe('Alarm');
+    expect(cid.category).toBe('alarm');
     expect(cid.description).toBe('Fire Alarm');
   });
 
-  test('parses burglary alarm (code 130)', () => {
-    const cid = parseCID('1130010030');
-    expect(cid.event).toBe('Alarm');
-    expect(cid.description).toBe('Burglary Alarm');
-  });
-
-  test('parses AC power loss (code 301)', () => {
+  test('parses AC power loss (code 301) as a system trouble', () => {
     const cid = parseCID('1301010000');
     expect(cid.event).toBe('AC Power Loss');
-    expect(cid.description).toBe('AC Power Loss');
+    expect(cid.category).toBe('trouble');
+    expect(cid.identifierType).toBe('system');
   });
 
   test('returns null for short strings', () => {
@@ -286,124 +278,217 @@ describe('parseCID', () => {
     expect(parseCID(null)).toBeNull();
   });
 
-  test('handles unknown event codes', () => {
+  test('leaves unknown event codes unclassified', () => {
     const cid = parseCID('1999010010');
     expect(cid.event).toBe('CID 999');
     expect(cid.description).toBe('Unknown (999)');
+    expect(cid.category).toBe('unknown');
+    expect(cid.identifierType).toBe('unknown');
+  });
+
+  test('does not label undocumented code 443 as an arming mode', () => {
+    const cid = parseCID('3443010010', HONEYWELL);
+    expect(cid.event).toBe('CID 443');
+    expect(cid.armMode).toBeNull();
+  });
+});
+
+describe('cid-events metadata', () => {
+  test('uses the SIA DC-05 identifier type per code', () => {
+    const users = ['121', '313', '406', '574', '604', '607', '625'];
+    const zones = ['381', '384', '570', '603', '611'];
+    const system = ['302', '461', '601', '602', '608', '616', '627', '628'];
+    users.forEach(code => expect([code, getIdentifierType(code)]).toEqual([code, 'user']));
+    zones.forEach(code => expect([code, getIdentifierType(code)]).toEqual([code, 'zone']));
+    system.forEach(code => {
+      expect([code, getIdentifierType(code)]).toEqual([code, 'system']);
+      expect(CID_EVENTS[code].dc05).toBe('zone');
+    });
+    expect(getIdentifierType('999')).toBe('unknown');
+  });
+
+  test('categorizes alarms, troubles and batteries', () => {
+    expect(getEventCategory('374')).toBe('alarm');
+    expect(getEventCategory('381')).toBe('trouble');
+    expect(getEventCategory('384')).toBe('battery');
+    expect(getEventCategory('302')).toBe('battery');
+    expect(getEventCategory('200')).toBe('supervisory');
+    expect(getEventCategory('999')).toBe('unknown');
+  });
+
+  test('keeps CID_EVENT_CODES as a derived description map', () => {
+    expect(CID_EVENT_CODES['401']).toBe('Open/Close by User');
+    expect(CID_EVENT_CODES['442']).toBe('Keyswitch Armed Stay');
+    expect(CID_EVENT_CODES['443']).toBeUndefined();
   });
 });
 
 // ---- parseSyslogMessage: CID events ----
 
-describe('parseSyslogMessage - CID events', () => {
-  test('parses CID Armed Stay from real EVL4 message', () => {
-    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3441010020';
-    const result = parseSyslogMessage(raw, testZones);
+describe('parseSyslogMessage - actual VISTA-20P captures', () => {
+  test('3401010040: armed by User 4 is Away only on Honeywell', () => {
+    const honeywell = evl('3401010040', null, HONEYWELL);
+    expect(honeywell.event).toBe('Armed Away');
+    expect(honeywell.armMode).toBe('Away');
+    expect(honeywell.user).toBe(4);
+    expect(honeywell.message).toBe('CID Event: 3401010040 (Armed Away - Open/Close by User, partition 1, user 4)');
+
+    const generic = evl('3401010040');
+    expect(generic.event).toBe('Armed');
+    expect(generic.armMode).toBeUndefined();
+    expect(generic.message).toBe('CID Event: 3401010040 (Armed - Open/Close by User, partition 1, user 4)');
+  });
+
+  test('3441010040: STAY-family arming (captured as NIGHT-STAY) by User 4', () => {
+    const result = evl('3441010040', null, HONEYWELL);
     expect(result.event).toBe('Armed Stay');
-    expect(result.user).toBe(2);
-    expect(result.partition).toBe(1);
-    expect(result.message).toBe('CID Event: 3441010020 (Armed Stay, partition 1, user 2)');
+    expect(result.user).toBe(4);
+    expect(result.message).toBe('CID Event: 3441010040 (Armed Stay, partition 1, user 4)');
   });
 
-  test('parses CID Disarmed from real EVL4 message', () => {
-    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1441010020';
-    const result = parseSyslogMessage(raw, testZones);
-    expect(result.event).toBe('Disarmed');
-    expect(result.user).toBe(2);
-    expect(result.partition).toBe(1);
+  test('1441010020 and 1401010020: disarmed by User 2', () => {
+    const stay = evl('1441010020', null, HONEYWELL);
+    expect(stay.event).toBe('Disarmed');
+    expect(stay.qualifierType).toBe('new');
+    expect(stay.user).toBe(2);
+    expect(stay.message).toBe('CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2)');
+
+    expect(evl('1401010020', null, HONEYWELL).message)
+      .toBe('CID Event: 1401010020 (Disarmed from Away - Open/Close by User, partition 1, user 2)');
+    const generic = evl('1401010020');
+    expect(generic.event).toBe('Disarmed');
+    expect(generic.message).toBe('CID Event: 1401010020 (Disarmed - Open/Close by User, partition 1, user 2)');
   });
 
-  test('parses CID Armed Away', () => {
-    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3442010010';
-    const result = parseSyslogMessage(raw, testZones);
-    expect(result.event).toBe('Armed Away');
-    expect(result.user).toBe(1);
-  });
-
-  test('parses Vista away arm/disarm (code 401) consistently with stay', () => {
-    const armed = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3401010040', testZones);
-    expect(armed.event).toBe('Armed Away');
-    expect(armed.message).toBe('CID Event: 3401010040 (Armed Away, partition 1, user 4)');
-
-    const disarmed = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1401010020', testZones);
-    expect(disarmed.event).toBe('Disarmed');
-    expect(disarmed.message).toBe('CID Event: 1401010020 (Disarmed from Away, partition 1, user 2)');
-
-    const disarmedStay = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1441010020', testZones);
-    expect(disarmedStay.message).toBe('CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2)');
-  });
-
-  test('parses walk test mode (code 607) start and end', () => {
-    const started = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1607010010', testZones);
+  test('1607010010 and 3607010020: walk test started by User 1, ended by User 2', () => {
+    const started = evl('1607010010');
     expect(started.event).toBe('Walk Test Started');
+    expect(started.category).toBe('test');
+    expect(started.user).toBe(1);
     expect(started.message).toBe('CID Event: 1607010010 (Walk Test Started, partition 1, user 1)');
 
-    const ended = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3607010020', testZones);
+    const ended = evl('3607010020');
     expect(ended.event).toBe('Walk Test Ended');
+    expect(ended.user).toBe(2);
     expect(ended.message).toBe('CID Event: 3607010020 (Walk Test Ended, partition 1, user 2)');
   });
+});
 
-  test('parses CID alarm event', () => {
-    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1130010030';
-    const result = parseSyslogMessage(raw, testZones);
-    expect(result.event).toBe('Alarm');
-    expect(result.message).toContain('Burglary Alarm');
+describe('parseSyslogMessage - synthetic CID protocol cases', () => {
+  test('3401010400: generic user arming leaves the mode unspecified', () => {
+    const result = evl('3401010400', null, DSC);
+    expect(result.event).toBe('Armed');
+    expect(result.user).toBe(40);
+    expect(result.armMode).toBeUndefined();
   });
 
-  test('reports zone (not user) for trouble codes and labels restores', () => {
-    const lost = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1381010030', testZones);
-    expect(lost.event).toBe('Loss of Supervision');
-    expect(lost.zone).toBe(3);
-    expect(lost.zoneName).toBe('Garage Door');
-    expect(lost.user).toBeUndefined();
-    expect(lost.message).toBe('CID Event: 1381010030 (Loss of Supervision, partition 1, zone 3)');
-
-    const restored = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3302010030', testZones);
-    expect(restored.event).toBe('Low Battery Restored');
-    expect(restored.zone).toBe(3);
-    expect(restored.message).toBe('CID Event: 3302010030 (Low Battery Restored, partition 1, zone 3)');
-  });
-
-  test('omits zone for system-level troubles with zone 000', () => {
-    const result = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3301010000', testZones);
-    expect(result.event).toBe('AC Power Loss Restored');
+  test('3400010000: special closing with no specific user', () => {
+    const result = evl('3400010000', null, DSC);
+    expect(result.event).toBe('Armed');
+    expect(result.user).toBe(0);
     expect(result.zone).toBeNull();
-    expect(result.message).toBe('CID Event: 3301010000 (AC Power Loss Restored, partition 1)');
+    expect(result.message).toBe('CID Event: 3400010000 (Armed - Open/Close, partition 1)');
   });
 
-  test('reports zone for CID alarm events', () => {
-    const result = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1123010990', testZones);
-    expect(result.zone).toBe(99);
-    expect(result.zoneName).toBe('Zone 99');
-    expect(result.message).toBe('CID Event: 1123010990 (Audible Panic, partition 1, zone 99)');
+  test('3442010000: keyswitch STAY', () => {
+    const result = evl('3442010000', null, HONEYWELL);
+    expect(result.event).toBe('Armed Stay');
+    expect(result.message).toBe('CID Event: 3442010000 (Armed Stay - Keyswitch Armed Stay, partition 1)');
   });
 
-  test('classifies CID 374 as an alarm and preserves its restore event', () => {
-    const alarm = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1374010030', testZones);
+  test('1381010110 and 3381010110: RF supervision trouble and restore on zone 11', () => {
+    const lost = evl('1381010110', { 11: 'Garage Motion' });
+    expect(lost.event).toBe('Loss of Supervision (RF)');
+    expect(lost.category).toBe('trouble');
+    expect(lost.qualifierType).toBe('new');
+    expect(lost.zone).toBe(11);
+    expect(lost.zoneName).toBe('Garage Motion');
+    expect(lost.user).toBeUndefined();
+    expect(lost.message).toBe('CID Event: 1381010110 (Loss of Supervision (RF), partition 1, zone 11)');
+
+    const restored = evl('3381010110', { 11: 'Garage Motion' });
+    expect(restored.event).toBe('Loss of Supervision (RF) Restored');
+    expect(restored.qualifierType).toBe('restore');
+  });
+
+  test('1384010110: RF sensor low battery on zone 11', () => {
+    const result = evl('1384010110', { 11: 'Garage Motion' });
+    expect(result.event).toBe('RF Sensor Low Battery');
+    expect(result.category).toBe('battery');
+    expect(result.zoneName).toBe('Garage Motion');
+  });
+
+  test('1302000000: system battery trouble never resolves to a zone', () => {
+    const result = evl('1302000000', { 0: 'Should Not Be Used' });
+    expect(result.event).toBe('Low System Battery');
+    expect(result.category).toBe('battery');
+    expect(result.identifierType).toBe('system');
+    expect(result.zone).toBeNull();
+    expect(result.zoneName).toBeNull();
+    expect(result.message).toBe('CID Event: 1302000000 (Low System Battery)');
+  });
+
+  test('system identifiers are reported as devices, not zones', () => {
+    const result = evl('1333010030');
+    expect(result.zone).toBeNull();
+    expect(result.message).toBe('CID Event: 1333010030 (Expansion Module Failure, partition 1, device 3)');
+  });
+
+  test('1130010110, 3130010110 and 6130010110: burglary alarm, restore and still present', () => {
+    const alarm = evl('1130010110');
     expect(alarm.event).toBe('Alarm');
-    expect(alarm.message).toBe('CID Event: 1374010030 (Exit Error Alarm, partition 1, zone 3)');
+    expect(alarm.zone).toBe(11);
+    expect(alarm.message).toBe('CID Event: 1130010110 (Burglary Alarm, partition 1, zone 11)');
 
-    const restored = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3374010030', testZones);
+    const restored = evl('3130010110');
     expect(restored.event).toBe('Alarm Restore');
+    expect(restored.message).toBe('CID Event: 3130010110 (Burglary Alarm Restored, partition 1, zone 11)');
+
+    const stillPresent = evl('6130010110');
+    expect(stillPresent.event).toBe('Alarm (Still Present)');
+    expect(stillPresent.qualifierType).toBe('repeat');
+    expect(stillPresent.message).toBe('CID Event: 6130010110 (Burglary Alarm (Still Present), partition 1, zone 11)');
   });
 
-  test('classifies CID 121 as user-based and CID 603 as zone-based', () => {
-    const duress = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1121010030', testZones);
+  test('CID 374 restore is an alarm restore, not a trouble restore', () => {
+    expect(evl('1374010030').event).toBe('Alarm');
+    const restored = evl('3374010030');
+    expect(restored.event).toBe('Alarm Restore');
+    expect(restored.message).toBe('CID Event: 3374010030 (Exit Error Alarm Restored, partition 1, zone 3)');
+  });
+
+  test('supervisory restores keep their own label', () => {
+    expect(evl('3200010030').event).toBe('Fire Supervisory Restored');
+  });
+
+  test('late open/close is not reported as an arm or disarm', () => {
+    expect(evl('3404010020', null, HONEYWELL).event).toBe('Late to Open/Close (Closing)');
+  });
+
+  test('121 duress and 406 cancel report users; 603 reports a zone', () => {
+    const duress = evl('1121010030');
     expect(duress.zone).toBeNull();
     expect(duress.user).toBe(3);
     expect(duress.message).toBe('CID Event: 1121010030 (Duress Alarm, partition 1, user 3)');
 
-    const rfTransmission = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1603010030', testZones);
-    expect(rfTransmission.zone).toBe(3);
-    expect(rfTransmission.zoneName).toBe('Garage Door');
-    expect(rfTransmission.user).toBeUndefined();
-    expect(rfTransmission.message).toBe('CID Event: 1603010030 (Periodic RF Transmission, partition 1, zone 3)');
+    expect(evl('1406010020').user).toBe(2);
+
+    const rf = evl('1603010030');
+    expect(rf.zone).toBe(3);
+    expect(rf.user).toBeUndefined();
   });
 
-  test('parses CID with unknown code as Other', () => {
-    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1999010010';
-    const result = parseSyslogMessage(raw, testZones);
+  test('keeps unknown identifiers raw without labeling them as a user or zone', () => {
+    const result = evl('1999010010');
     expect(result.event).toBe('CID 999');
+    expect(result.zone).toBeNull();
+    expect(result.user).toBeUndefined();
+    expect(result.identifier).toBe(1);
+    expect(result.message).toBe('CID Event: 1999010010 (Unknown (999), partition 1, identifier 1)');
+  });
+
+  test('treats unrecognized panel types as generic', () => {
+    expect(evl('3401010040', null, { panelType: 'bogus' }).event).toBe('Armed');
   });
 });
 
@@ -413,7 +498,7 @@ describe('parseCID - alarm restore', () => {
   test('qualifier 3 with alarm code returns Alarm Restore', () => {
     const cid = parseCID('3130010030');
     expect(cid.event).toBe('Alarm Restore');
-    expect(cid.description).toBe('Burglary Alarm');
+    expect(cid.description).toBe('Burglary Alarm Restored');
   });
 
   test('qualifier 1 with alarm code returns Alarm', () => {
@@ -424,14 +509,14 @@ describe('parseCID - alarm restore', () => {
   test('qualifier 3 audible panic restore returns Alarm Restore', () => {
     const cid = parseCID('3123010990');
     expect(cid.event).toBe('Alarm Restore');
-    expect(cid.description).toBe('Audible Panic');
+    expect(cid.description).toBe('Audible Panic Restored');
     expect(cid.zoneOrUser).toBe(99);
   });
 
   test('qualifier 3 fire alarm restore returns Alarm Restore', () => {
     const cid = parseCID('3110010000');
     expect(cid.event).toBe('Alarm Restore');
-    expect(cid.description).toBe('Fire Alarm');
+    expect(cid.description).toBe('Fire Alarm Restored');
   });
 });
 
