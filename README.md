@@ -179,7 +179,8 @@ Requires Mailgun for `email`/`both` actions, and `--NTFY_TOPIC` for `ntfy`/`both
 Temporarily suppress alert notifications for specific zones via an HTTP API. Useful when you intentionally leave a zone open (e.g., airing out the garage) and don't want repeated alerts.
 
 When a zone is bypassed:
-- Alert rules (email/ntfy) are **suppressed**
+- Zone-open and open-duration alert notifications (email/ntfy) are **suppressed**
+- Alarm notifications are **never** suppressed
 - Log file entries and Google Sheets logging **continue normally**
 - A log entry notes that the alert was suppressed due to bypass
 

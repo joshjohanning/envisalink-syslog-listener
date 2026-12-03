@@ -637,15 +637,13 @@ server.on('message', async (msg, rinfo) => {
 
   await sheetsPost;
 
-  // Send email alerts based on configuration (skip if zone is bypassed).
-  // CID events always alert; bypasses are meant to quiet door/zone notifications.
-  const zoneBypassedForAlerts = parsed.zone !== null && !parsed.cidCode
-    && bypassServer.isBypassed(String(parsed.zone));
-  if (zoneBypassedForAlerts && (parsed.event === 'Alarm' || (EMAIL_ON_OPEN && parsed.event === 'Zone Open'))) {
+  // Bypasses only quiet zone-open notifications; alarms always alert.
+  const zoneBypassedForAlerts = parsed.zone !== null && bypassServer.isBypassed(String(parsed.zone));
+  if (zoneBypassedForAlerts && EMAIL_ON_OPEN && parsed.event === 'Zone Open') {
     logToFile(`Alert suppressed (bypass active): ${parsed.event} for ${parsed.zoneName}`);
   }
 
-  if (parsed.event === 'Alarm' && !zoneBypassedForAlerts) {
+  if (parsed.event === 'Alarm') {
     if (EMAIL_ON_ALARM) {
       await sendAlert(
         `🚨 EnvisaLink Alarm: ${parsed.zoneName || 'System'}`,
