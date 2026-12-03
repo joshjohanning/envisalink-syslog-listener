@@ -374,6 +374,23 @@ describe('parseSyslogMessage - actual VISTA-20P captures', () => {
     expect(ended.user).toBe(2);
     expect(ended.message).toBe('CID Event: 3607010020 (Walk Test Ended, partition 1, user 2)');
   });
+
+  test.each([
+    ['3401010040', 'Armed Away', 'Armed Away - Open/Close by User', 4, 'HomeKit'],
+    ['3441010040', 'Armed Stay', 'Armed Stay', 4, 'HomeKit'],
+    ['1441010020', 'Disarmed', 'Disarmed from Stay', 2, 'Master'],
+    ['1401010020', 'Disarmed', 'Disarmed from Away - Open/Close by User', 2, 'Master'],
+    ['1607010010', 'Walk Test Started', 'Walk Test Started', 1, 'Installer'],
+    ['3607010020', 'Walk Test Ended', 'Walk Test Ended', 2, 'Master']
+  ])('maps user on supplied Safewatch Pro 3000/VISTA-20P capture %s', (cid, event, description, user, name) => {
+    const raw = `CID Event: ${cid}`;
+    const result = parseSyslogMessage(raw, testZones, {
+      panelType: 'honeywell',
+      users: { '1': 'Installer', '2': 'Master', '4': 'HomeKit' }
+    });
+    expect(result).toMatchObject({ raw, event, identifierType: 'user', user, userName: name });
+    expect(result.message).toBe(`${raw} (${description}, partition 1, user ${user} (${name}))`);
+  });
 });
 
 describe('parseSyslogMessage - synthetic CID protocol cases', () => {
@@ -498,6 +515,60 @@ describe('parseSyslogMessage - synthetic CID protocol cases', () => {
 
   test('treats unrecognized panel types as generic', () => {
     expect(evl('3401010040', null, { panelType: 'bogus' }).event).toBe('Armed');
+  });
+
+  test('adds mapped user name to arm/disarm events', () => {
+    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1441010020';
+    const result = parseSyslogMessage(raw, testZones, { '2': 'Josh' });
+    expect(result.user).toBe(2);
+    expect(result.userName).toBe('Josh');
+    expect(result.message).toBe('CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2 (Josh))');
+  });
+
+  test('supports an explicit zero label on a synthetic CID 401 event, without inferring quick arm', () => {
+    const result = parseSyslogMessage('CID Event: 3401010000', testZones, { '0': 'Unspecified user' });
+    expect(result.userName).toBe('Unspecified user');
+    expect(result.message).toContain('user 0 (Unspecified user)');
+    expect(result.message).not.toContain('Quick');
+  });
+
+  test('does not infer an identity for an unmapped zero identifier (synthetic CID 401)', () => {
+    const result = parseSyslogMessage('CID Event: 3401010000', testZones, { '2': 'Master' });
+    expect(result.userName).toBeUndefined();
+    expect(result.message).not.toContain('user 0');
+    expect(result.message).not.toContain('Master');
+  });
+
+  test('leaves unmapped users as numbers', () => {
+    const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3442010030';
+    const result = parseSyslogMessage(raw, testZones, { '2': 'Josh' });
+    expect(result.userName).toBeUndefined();
+    expect(result.message).toContain('user 3)');
+  });
+
+  test.each([
+    ['1121010030', 'Duress Alarm', 3, 'Partition Master'],
+    ['1406010020', 'Cancel by User', 2, 'Master']
+  ])('maps the user for synthetic CID event %s', (cid, description, user, name) => {
+    const result = evl(cid, testZones, {
+      users: { '2': 'Master', '3': 'Partition Master' }
+    });
+    expect(result).toMatchObject({ identifierType: 'user', user, userName: name });
+    expect(result.zone).toBeNull();
+    expect(result.message).toBe(`CID Event: ${cid} (${description}, partition 1, user ${user} (${name}))`);
+  });
+
+  test.each([
+    ['1130010020', 'zone', 'zone 2'],
+    ['1301010020', 'zone', 'system zone 2'],
+    ['1999010020', 'unknown', 'identifier 2']
+  ])('does not map user names for synthetic CID event %s', (cid, identifierType, subject) => {
+    const result = evl(cid, testZones, { users: { '2': 'Josh' } });
+    expect(result.identifierType).toBe(identifierType);
+    expect(result.user).toBeUndefined();
+    expect(result.userName).toBeUndefined();
+    expect(result.message).not.toContain('Josh');
+    expect(result.message).toContain(subject);
   });
 });
 

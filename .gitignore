@@ -1,6 +1,7 @@
 node_modules/
 *.log
 zones.json
+users.json
 rules.json
 bypasses.json
 envisalink-syslog-listener.service

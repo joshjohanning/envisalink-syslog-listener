@@ -121,12 +121,14 @@ function getZoneName(zones, zoneNumber) {
  *
  * @param {string} raw - The raw syslog message string
  * @param {Object} zones - Map of zone number (string) to friendly name
- * @param {Object} [options]
+ * @param {Object} [options] - Panel options, or a map of user numbers to names
  * @param {string} [options.panelType] - 'generic' (default), 'honeywell' or 'dsc'
- * @returns {Object} Parsed result with event, zone, zoneName, message, raw
+ * @param {Object} [options.users] - Map of panel user number (string) to friendly name
+ * @returns {Object} Parsed result with event, zone, zoneName, user, userName, message, raw
  */
 function parseSyslogMessage(raw, zones, options) {
   zones = zones || {};
+  const users = options?.users ?? options ?? {};
 
   const result = {
     raw: raw.trim(),
@@ -231,7 +233,11 @@ function parseSyslogMessage(raw, zones, options) {
         }
       } else if (cid.identifierType === 'user') {
         result.user = cid.identifier;
-        subjectStr = cid.identifier ? `, user ${cid.identifier}` : '';
+        const userName = users[String(cid.identifier)];
+        if (userName) result.userName = userName;
+        if (cid.identifier || userName) {
+          subjectStr = `, user ${cid.identifier}${userName ? ` (${userName})` : ''}`;
+        }
       } else if (cid.identifier) {
         subjectStr = `, identifier ${cid.identifier}`;
       }

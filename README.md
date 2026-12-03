@@ -58,6 +58,7 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--port` | `514` | UDP port to listen on (514 requires `sudo`) |
 | `--logPath` | `./envisalink-syslog-listener.log` | Path to the log file |
 | `--zonesPath` | `./zones.json` | Path to zone name mappings |
+| `--usersPath` | `./users.json` | Path to panel user name mappings (optional) |
 | `--debug` | `false` | Enable verbose console output |
 | `--dryRun` | `false` | Skip sending emails |
 | `--MAILGUN_API_KEY` | env var | Mailgun API key |
@@ -98,6 +99,8 @@ nano zones.json
 
 > **Note:** Zone-name changes are detected automatically after saving `zones.json`; restarting the app or service is not required. Invalid or temporarily unavailable files leave the last valid mapping in use.
 
+Numeric keys in both `zones.json` and `users.json` are normalized: `"04"` and `"004"` mean `"4"`. A file containing multiple keys for the same normalized number (e.g., `"04"` and `"4"`) is rejected rather than silently choosing one.
+
 ```json
 {
   "1": "Front Door",
@@ -108,6 +111,45 @@ nano zones.json
   "999": "Syslog Test Zone"
 }
 ```
+
+## User Configuration
+
+CID events with user identifiers include the panel user number (e.g., `CID Event: 1441010020` is a disarm by user `2`). To log a friendly name with that number, copy `users.sample.json` to `users.json` and map user numbers to names:
+
+```sh
+cp users.sample.json users.json
+nano users.json
+```
+
+```json
+{
+  "1": "Installer",
+  "2": "Master",
+  "3": "Partition 1 Master",
+  "4": "Josh",
+  "5": "Jane",
+  "33": "Partition 2 Master"
+}
+```
+
+> **Note:** User numbering depends on the panel. The sample follows Honeywell VISTA numbering (1 = installer, 2 = master). No master number or quick-arm identity is hardcoded. Identifier `000` parses as `0` and may mean no specific user; it is omitted from the friendly message unless you explicitly map `"0"` (for example, to `"Unspecified user"`). It does not universally mean Quick Arm.
+
+The log entry then reads `Disarmed: CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2 (Master))`. Unmapped users are logged by number only.
+
+> **Note:** `users.json` is optional and is not created automatically. Use `--usersPath` to point to a different file. Changes are detected automatically after saving; restarting is not required. Invalid updates, duplicate normalized IDs, or a temporarily missing file leave the last valid mapping in use and log a warning.
+
+The following user-supplied Safewatch Pro 3000/VISTA-20P captures confirm user identification (these are not quick-arm captures):
+
+| CID payload | Observed action | User |
+|---|---|---|
+| `3401010040` | AWAY armed | 4 (HomeKit) |
+| `3441010040` | NIGHT-STAY armed | 4 (HomeKit) |
+| `1441010020` | Disarmed | 2 (Master) |
+| `1401010020` | Disarmed | 2 (Master) |
+| `1607010010` | Walk Test Started | 1 (Installer) |
+| `3607010020` | Walk Test Ended | 2 (Master) |
+
+See [Contact ID events](#contact-id-events) for identifier classification and which codes have been observed through EVL4 syslog.
 
 ## Alert Rules
 
