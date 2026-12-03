@@ -1,6 +1,7 @@
 // Authoritative Contact ID (CID) event metadata.
 //
-// Reference: SIA DC-05-1999.09 (Ademco Contact ID Protocol). The standard
+// Reference: SIA DC-05-1999.09 (Ademco Contact ID Protocol),
+// https://voip-sip-sdk.com/attachments/583/contact_id.pdf. The standard
 // defines the description of each event code and whether its 3-digit
 // identifier field (CCC) carries a zone or a user number.
 //
@@ -23,7 +24,8 @@
 // `openClose` codes use qualifier 1 = opening (disarm) and 3 = closing (arm).
 // `armState` marks open/close codes that report an actual arm/disarm.
 // Everything else uses qualifier 1 = new event, 3 = restore, and 6 = a
-// previously reported condition that is still present (status report).
+// previously reported condition that is still present (status report,
+// DC-05 section 4.1.2.2).
 //
 // `observed` marks codes confirmed through EnvisaLink EVL4 syslog on a
 // Honeywell VISTA-20P. Every other code is documented but unverified via
@@ -201,6 +203,8 @@ const CID_EVENTS = {
     armState: true,
     armModes: { generic: 'Stay', honeywell: 'Stay', dsc: 'Stay' },
     observed: true,
+    // NIGHT-STAY as 441 is empirically verified on a Safewatch Pro 3000 (VISTA-20P),
+    // not documented as guaranteed on every panel.
     panelNotes: { honeywell: 'VISTA reports STAY, INSTANT and NIGHT-STAY as 441; they cannot be told apart.' }
   }),
   '442': openClose('Keyswitch Armed Stay', {
