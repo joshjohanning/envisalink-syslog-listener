@@ -342,6 +342,12 @@ describe('parseSyslogMessage - CID events', () => {
     expect(result.message).toBe('CID Event: 1441010020 (Armed Stay/Disarmed, partition 1, user 2 (Josh))');
   });
 
+  test('adds mapped name for user zero', () => {
+    const result = parseSyslogMessage('CID Event: 3442010000', testZones, { '0': 'Quick arm' });
+    expect(result.userName).toBe('Quick arm');
+    expect(result.message).toContain('user 0 (Quick arm)');
+  });
+
   test('leaves unmapped users as numbers', () => {
     const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3442010030';
     const result = parseSyslogMessage(raw, testZones, { '2': 'Josh' });

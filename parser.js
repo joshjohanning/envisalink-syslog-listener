@@ -228,7 +228,7 @@ function parseSyslogMessage(raw, zones, users) {
       // Only open/close (arm/disarm) codes carry a user number; other codes carry a zone.
       const userName = cid.isArmDisarm ? users[String(cid.zoneOrUser)] : undefined;
       if (userName) result.userName = userName;
-      const userStr = cid.zoneOrUser ? `, user ${cid.zoneOrUser}${userName ? ` (${userName})` : ''}` : '';
+      const userStr = (cid.zoneOrUser || userName) ? `, user ${cid.zoneOrUser}${userName ? ` (${userName})` : ''}` : '';
       const partStr = cid.partition ? `partition ${cid.partition}` : '';
       result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${userStr})`;
       return result;
