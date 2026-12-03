@@ -1,5 +1,5 @@
 const { parseSyslogMessage, getZoneName, parseCID, CID_EVENT_CODES } = require('./parser');
-const { CID_EVENTS, getIdentifierType, getEventCategory } = require('./cid-events');
+const { getIdentifierType, getZoneKind, getEventCategory } = require('./cid-events');
 
 // Sample zones config for testing
 const testZones = {
@@ -265,11 +265,12 @@ describe('parseCID', () => {
     expect(cid.description).toBe('Fire Alarm');
   });
 
-  test('parses AC power loss (code 301) as a system trouble', () => {
+  test('parses AC power loss (code 301) as a system-kind zone trouble', () => {
     const cid = parseCID('1301010000');
     expect(cid.event).toBe('AC Power Loss');
     expect(cid.category).toBe('trouble');
-    expect(cid.identifierType).toBe('system');
+    expect(cid.identifierType).toBe('zone');
+    expect(cid.zoneKind).toBe('system');
   });
 
   test('returns null for short strings', () => {
@@ -296,15 +297,16 @@ describe('parseCID', () => {
 describe('cid-events metadata', () => {
   test('uses the SIA DC-05 identifier type per code', () => {
     const users = ['121', '313', '406', '574', '604', '607', '625'];
-    const zones = ['381', '384', '570', '603', '611'];
-    const system = ['302', '461', '601', '602', '608', '616', '627', '628'];
-    users.forEach(code => expect([code, getIdentifierType(code)]).toEqual([code, 'user']));
-    zones.forEach(code => expect([code, getIdentifierType(code)]).toEqual([code, 'zone']));
-    system.forEach(code => {
-      expect([code, getIdentifierType(code)]).toEqual([code, 'system']);
-      expect(CID_EVENTS[code].dc05).toBe('zone');
+    const sensorZones = ['381', '384', '570', '603', '611'];
+    const systemZones = ['301', '302', '333', '461', '601', '602', '608', '616', '627', '628'];
+    users.forEach(code => {
+      expect([code, getIdentifierType(code)]).toEqual([code, 'user']);
+      expect(getZoneKind(code)).toBeNull();
     });
+    sensorZones.forEach(code => expect([code, getIdentifierType(code), getZoneKind(code)]).toEqual([code, 'zone', 'sensor']));
+    systemZones.forEach(code => expect([code, getIdentifierType(code), getZoneKind(code)]).toEqual([code, 'zone', 'system']));
     expect(getIdentifierType('999')).toBe('unknown');
+    expect(getZoneKind('999')).toBeNull();
   });
 
   test('categorizes alarms, troubles and batteries', () => {
@@ -422,16 +424,23 @@ describe('parseSyslogMessage - synthetic CID protocol cases', () => {
     const result = evl('1302000000', { 0: 'Should Not Be Used' });
     expect(result.event).toBe('Low System Battery');
     expect(result.category).toBe('battery');
-    expect(result.identifierType).toBe('system');
+    expect(result.identifierType).toBe('zone');
+    expect(result.zoneKind).toBe('system');
     expect(result.zone).toBeNull();
     expect(result.zoneName).toBeNull();
     expect(result.message).toBe('CID Event: 1302000000 (Low System Battery)');
   });
 
-  test('system identifiers are reported as devices, not zones', () => {
-    const result = evl('1333010030');
-    expect(result.zone).toBeNull();
-    expect(result.message).toBe('CID Event: 1333010030 (Expansion Module Failure, partition 1, device 3)');
+  test('system-kind zone identifiers are never resolved to a sensor name', () => {
+    const module = evl('1333010030');
+    expect(module.zone).toBeNull();
+    expect(module.zoneName).toBeNull();
+    expect(module.message).toBe('CID Event: 1333010030 (Expansion Module Failure, partition 1, system zone 3)');
+
+    const acLoss = evl('1301010030');
+    expect(acLoss.identifierType).toBe('zone');
+    expect(acLoss.zoneName).toBeNull();
+    expect(acLoss.message).toBe('CID Event: 1301010030 (AC Power Loss, partition 1, system zone 3)');
   });
 
   test('1130010110, 3130010110 and 6130010110: burglary alarm, restore and still present', () => {

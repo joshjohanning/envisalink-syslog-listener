@@ -56,7 +56,7 @@ function describeCidEvent(eventCode, qualifier, meta, panelType) {
 /**
  * Parses a CID (Contact ID) event string like "1441010020".
  * Format: Q-EEE-PP-CCC where Q=qualifier, EEE=event code, PP=partition,
- * CCC=identifier (zone, user or system component, depending on the code).
+ * CCC=identifier (zone or user, depending on the code).
  * @param {string} cidStr - The raw CID numeric string (10 digits)
  * @param {Object} [options]
  * @param {string} [options.panelType] - 'generic' (default), 'honeywell' or 'dsc'
@@ -84,6 +84,7 @@ function parseCID(cidStr, options) {
     partition,
     identifier,
     identifierType,
+    zoneKind: meta && meta.zoneKind ? meta.zoneKind : null,
     zoneOrUser: identifier,
     isZone: identifierType === 'zone',
     armMode,
@@ -215,10 +216,15 @@ function parseSyslogMessage(raw, zones, options) {
       result.qualifierType = cid.qualifierType;
       result.identifierType = cid.identifierType;
       result.identifier = cid.identifier;
+      if (cid.zoneKind) result.zoneKind = cid.zoneKind;
       if (cid.armMode) result.armMode = cid.armMode;
       let subjectStr = '';
       if (cid.identifierType === 'zone') {
-        if (cid.identifier) {
+        // Zone 000 and system-kind zones (panel, module, receiver) are never
+        // resolved to a physical sensor name.
+        if (cid.identifier && cid.zoneKind === 'system') {
+          subjectStr = `, system zone ${cid.identifier}`;
+        } else if (cid.identifier) {
           result.zone = cid.identifier;
           result.zoneName = getZoneName(zones, result.zone);
           subjectStr = `, zone ${cid.identifier}`;
@@ -227,9 +233,7 @@ function parseSyslogMessage(raw, zones, options) {
         result.user = cid.identifier;
         subjectStr = cid.identifier ? `, user ${cid.identifier}` : '';
       } else if (cid.identifier) {
-        subjectStr = cid.identifierType === 'system'
-          ? `, device ${cid.identifier}`
-          : `, identifier ${cid.identifier}`;
+        subjectStr = `, identifier ${cid.identifier}`;
       }
       const partStr = cid.partition ? `partition ${cid.partition}` : '';
       result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${subjectStr})`;

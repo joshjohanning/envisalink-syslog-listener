@@ -2,15 +2,19 @@
 //
 // Reference: SIA DC-05-1999.09 (Ademco Contact ID Protocol). The standard
 // defines the description of each event code and whether its 3-digit
-// identifier field (CCC) carries a zone or a user number (`dc05`).
+// identifier field (CCC) carries a zone or a user number.
 //
-// `identifier` is how this application treats that field:
+// `identifier` is the identifier type DC-05 defines for the code:
 //   - 'user'    -- a panel user number
-//   - 'zone'    -- a zone/point number that may map to a physical sensor
-//   - 'system'  -- DC-05 lists "zone", but the value normally identifies the
-//                  panel, a module, a receiver or a communication path rather
-//                  than a sensor, so it is never resolved to a zone name
+//   - 'zone'    -- a zone number
 //   - 'unknown' -- code not in this table; the raw value is kept unlabeled
+//
+// `zoneKind` refines zone identifiers, because a DC-05 zone number does not
+// always identify a physical sensor:
+//   - 'sensor'  -- the zone number may map to a configured sensor zone
+//   - 'system'  -- the zone number reports the panel, a module, a receiver or
+//                  a communication path, so it is never resolved to a zone name
+// An identifier of 000 is never resolved to a zone, whatever its kind.
 //
 // `category` groups codes for notification and logging decisions:
 //   alarm, supervisory, trouble, battery, arming, access, bypass, disable,
@@ -27,15 +31,17 @@
 
 const PANEL_TYPES = ['generic', 'honeywell', 'dsc'];
 
-function def(description, dc05, category, extra) {
-  return Object.assign({ description, dc05, identifier: dc05, category }, extra || {});
+function def(description, identifier, category, extra) {
+  const meta = Object.assign({ description, identifier, category }, extra || {});
+  if (identifier === 'zone' && !meta.zoneKind) meta.zoneKind = 'sensor';
+  return meta;
 }
 
 const alarm = (d, extra) => def(d, 'zone', 'alarm', extra);
 const supervisory = (d) => def(d, 'zone', 'supervisory');
 const trouble = (d, extra) => def(d, 'zone', 'trouble', extra);
-const sysTrouble = (d) => def(d, 'zone', 'trouble', { identifier: 'system' });
-const sysBattery = (d) => def(d, 'zone', 'battery', { identifier: 'system' });
+const sysTrouble = (d) => def(d, 'zone', 'trouble', { zoneKind: 'system' });
+const sysBattery = (d) => def(d, 'zone', 'battery', { zoneKind: 'system' });
 const openClose = (d, extra) => def(d, 'user', 'arming', Object.assign({ openClose: true }, extra));
 
 const CID_EVENTS = {
@@ -71,9 +77,9 @@ const CID_EVENTS = {
   '140': alarm('General Alarm'),
   '141': alarm('Polling Loop Open Alarm'),
   '142': alarm('Polling Loop Short Alarm'),
-  '143': alarm('Expansion Module Failure Alarm', { identifier: 'system' }),
+  '143': alarm('Expansion Module Failure Alarm', { zoneKind: 'system' }),
   '144': alarm('Sensor Tamper Alarm'),
-  '145': alarm('Expansion Module Tamper Alarm', { identifier: 'system' }),
+  '145': alarm('Expansion Module Tamper Alarm', { zoneKind: 'system' }),
   '146': alarm('Silent Burglary Alarm'),
   '147': alarm('Sensor Supervision Failure Alarm'),
   '150': alarm('24-Hour Non-Burglary Alarm'),
@@ -105,8 +111,8 @@ const CID_EVENTS = {
   '302': sysBattery('Low System Battery'),
   '303': sysTrouble('RAM Checksum Bad'),
   '304': sysTrouble('ROM Checksum Bad'),
-  '305': def('System Reset', 'zone', 'status', { identifier: 'system' }),
-  '306': def('Panel Programming Changed', 'zone', 'programming', { identifier: 'system' }),
+  '305': def('System Reset', 'zone', 'status', { zoneKind: 'system' }),
+  '306': def('Panel Programming Changed', 'zone', 'programming', { zoneKind: 'system' }),
   '307': sysTrouble('Self-Test Failure'),
   '308': sysTrouble('System Shutdown'),
   '309': sysBattery('Battery Test Failure'),
@@ -211,7 +217,7 @@ const CID_EVENTS = {
   '457': def('Exit Error (User)', 'user', 'arming'),
   '458': def('User on Premises', 'user', 'arming'),
   '459': def('Recent Close', 'user', 'arming'),
-  '461': def('Wrong Code Entry', 'zone', 'access', { identifier: 'system' }),
+  '461': def('Wrong Code Entry', 'zone', 'access', { zoneKind: 'system' }),
   '462': def('Legal Code Entry', 'user', 'access'),
   '463': def('Re-Arm After Alarm', 'user', 'arming'),
   '464': def('Auto-Arm Time Extended', 'user', 'arming'),
@@ -226,32 +232,32 @@ const CID_EVENTS = {
   '575': def('Swinger Bypass', 'zone', 'bypass'),
 
   // Test / log / programming (600-699)
-  '601': def('Manual Trigger Test Report', 'zone', 'test', { identifier: 'system' }),
-  '602': def('Periodic Test Report', 'zone', 'test', { identifier: 'system' }),
+  '601': def('Manual Trigger Test Report', 'zone', 'test', { zoneKind: 'system' }),
+  '602': def('Periodic Test Report', 'zone', 'test', { zoneKind: 'system' }),
   '603': def('Periodic RF Transmission', 'zone', 'test'),
   '604': def('Fire Test', 'user', 'test'),
-  '605': def('Status Report to Follow', 'zone', 'status', { identifier: 'system' }),
-  '606': def('Listen-In to Follow', 'zone', 'status', { identifier: 'system' }),
+  '605': def('Status Report to Follow', 'zone', 'status', { zoneKind: 'system' }),
+  '606': def('Listen-In to Follow', 'zone', 'status', { zoneKind: 'system' }),
   '607': def('Walk Test Mode', 'user', 'test', {
     observed: true,
     qualifierEvents: { '1': 'Walk Test Started', '3': 'Walk Test Ended' }
   }),
-  '608': def('Periodic Test - System Trouble Present', 'zone', 'test', { identifier: 'system' }),
-  '609': def('Video Transmitter Active', 'zone', 'status', { identifier: 'system' }),
+  '608': def('Periodic Test - System Trouble Present', 'zone', 'test', { zoneKind: 'system' }),
+  '609': def('Video Transmitter Active', 'zone', 'status', { zoneKind: 'system' }),
   '611': def('Point Tested OK', 'zone', 'test'),
   '612': def('Point Not Tested', 'zone', 'test'),
   '613': def('Intrusion Zone Walk Tested', 'zone', 'test'),
   '614': def('Fire Zone Walk Tested', 'zone', 'test'),
   '615': def('Panic Zone Walk Tested', 'zone', 'test'),
-  '616': def('Service Request', 'zone', 'status', { identifier: 'system' }),
-  '621': def('Event Log Reset', 'zone', 'log', { identifier: 'system' }),
-  '622': def('Event Log 50% Full', 'zone', 'log', { identifier: 'system' }),
-  '623': def('Event Log 90% Full', 'zone', 'log', { identifier: 'system' }),
-  '624': def('Event Log Overflow', 'zone', 'log', { identifier: 'system' }),
+  '616': def('Service Request', 'zone', 'status', { zoneKind: 'system' }),
+  '621': def('Event Log Reset', 'zone', 'log', { zoneKind: 'system' }),
+  '622': def('Event Log 50% Full', 'zone', 'log', { zoneKind: 'system' }),
+  '623': def('Event Log 90% Full', 'zone', 'log', { zoneKind: 'system' }),
+  '624': def('Event Log Overflow', 'zone', 'log', { zoneKind: 'system' }),
   '625': def('Time/Date Reset', 'user', 'programming'),
-  '626': def('Time/Date Inaccurate', 'zone', 'trouble', { identifier: 'system' }),
-  '627': def('Program Mode Entry', 'zone', 'programming', { identifier: 'system' }),
-  '628': def('Program Mode Exit', 'zone', 'programming', { identifier: 'system' })
+  '626': def('Time/Date Inaccurate', 'zone', 'trouble', { zoneKind: 'system' }),
+  '627': def('Program Mode Entry', 'zone', 'programming', { zoneKind: 'system' }),
+  '628': def('Program Mode Exit', 'zone', 'programming', { zoneKind: 'system' })
 };
 
 const QUALIFIER_TYPES = { '1': 'new', '3': 'restore', '6': 'repeat' };
@@ -263,6 +269,14 @@ function getCidEventMeta(code) {
 function getIdentifierType(code) {
   const meta = getCidEventMeta(code);
   return meta ? meta.identifier : 'unknown';
+}
+
+/**
+ * 'sensor' or 'system' for zone identifiers, otherwise null.
+ */
+function getZoneKind(code) {
+  const meta = getCidEventMeta(code);
+  return meta && meta.zoneKind ? meta.zoneKind : null;
 }
 
 function getEventCategory(code) {
@@ -303,6 +317,7 @@ module.exports = {
   PANEL_TYPES,
   getCidEventMeta,
   getIdentifierType,
+  getZoneKind,
   getEventCategory,
   getQualifierType,
   getArmMode,

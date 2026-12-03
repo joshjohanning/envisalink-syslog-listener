@@ -426,9 +426,9 @@ Events captured include:
 
 CID definitions live in [`cid-events.js`](cid-events.js), the single source of truth for each code's description, category (alarm, trouble, battery, arming, test, ...), and identifier type. Descriptions and identifier types follow SIA DC-05 (Ademco Contact ID):
 
-- **Zone** identifiers are shown with the zone's friendly name. An identifier of `000` is never mapped to a zone.
+- **Zone** identifiers on sensor events (e.g., alarms, RF supervision 381, RF low battery 384, bypass 570) are shown with the zone's friendly name. An identifier of `000` is never mapped to a zone.
+- **Zone** identifiers on system events (e.g., AC loss 301, system battery 302, expansion module 333, periodic test 602) are still zone-type per DC-05, but the number can identify the panel, a module, a receiver, or a communication path rather than a sensor. They are shown as `system zone N` and are never mapped to zone names.
 - **User** identifiers are shown as `user N` (e.g., arm/disarm, duress 121, cancel 406, walk test 607).
-- **System** identifiers are codes that DC-05 lists as zone-based but that report the panel, a module, a receiver, or a communication path (e.g., AC loss 301, system battery 302, expansion module 333). They are shown as `device N` and are never mapped to zone names.
 - **Unknown** codes keep their raw identifier (`identifier N`) without being labeled as a user or zone.
 
 Qualifier `1` is a new event (or a disarm for open/close codes), `3` is a restore (or an arm), and `6` is a previously reported condition that is still present. A still-present alarm is logged as `Alarm (Still Present)` and does not send a new alarm notification.
