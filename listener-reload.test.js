@@ -79,7 +79,7 @@ test('reloads zone and user names, retaining valid mappings and alert/bypass sta
       '-e', mockHttps, path.join(__dirname, 'envisalink-syslog-listener.js'),
       '--port=0', `--apiPort=${apiPort}`, `--zonesPath=${zonesPath}`,
       `--rulesPath=${rulesPath}`, `--usersPath=${usersPath}`, `--logPath=${logPath}`,
-      `--bypassPath=${path.join(directory, 'bypasses.json')}`, '--debug'
+      `--bypassPath=${path.join(directory, 'bypasses.json')}`, '--panelType=honeywell', '--debug'
     ], {
       env: {
         ...process.env,
@@ -96,34 +96,42 @@ test('reloads zone and user names, retaining valid mappings and alert/bypass sta
     const udpPort = Number(output.match(/listener started on UDP port (\d+)/)[1]);
     const bypass = await request(apiPort, 'POST', '/bypass/3');
 
-    // User-supplied VISTA capture: Away armed by HomeKit (user 4).
-    const assertUser = async name => {
+    const assertUser = async (cid, event, user, name) => {
       const requestOffset = requests().length;
       const logOffset = log().length;
-      await sendMessage(udpPort, 'CID Event: 3401010040');
+      await sendMessage(udpPort, `CID Event: ${cid}`);
       await waitFor(() => requests().slice(requestOffset).some(entry => {
         if (entry.hostname !== 'sheets.test') return false;
         const payload = JSON.parse(entry.payload);
-        return payload.raw.includes('3401010040') && payload.message.includes(`user 4 (${name})`);
-      }) && log().slice(logOffset).includes(`user 4 (${name})`), `user mapping ${name}`);
+        return payload.raw.includes(cid) && payload.event === event
+          && payload.message.includes(`user ${user} (${name})`);
+      }) && log().slice(logOffset).includes(`user ${user} (${name})`), `user mapping ${name}`);
     };
-    await assertUser('HomeKit');
+    // User-supplied VISTA capture: Away armed by HomeKit (user 4).
+    const assertArm = name => assertUser('3401010040', 'Armed Away', 4, name);
+    await assertArm('HomeKit');
     writeUsers({ '4': 'Automation' });
     await waitFor(() => log().includes('Reloaded 1 user(s)'), 'user reload');
-    await assertUser('Automation');
+    await assertArm('Automation');
     for (const invalid of ['{', '{"4":null}', '{"04":"First","4":"Second"}']) {
       const before = (log().match(/Retaining the last valid user mapping/g) || []).length;
       writeUsers(invalid);
       await waitFor(() => (log().match(/Retaining the last valid user mapping/g) || []).length > before,
         'invalid user mapping warning');
-      await assertUser('Automation');
+      await assertArm('Automation');
     }
     fs.unlinkSync(usersPath);
     await waitFor(() => log().includes('ENOENT'), 'missing user mapping warning');
-    await assertUser('Automation');
+    await assertArm('Automation');
     writeUsers({ '4': 'HomeKit Restored' });
     await waitFor(() => (log().match(/Reloaded 1 user\(s\)/g) || []).length === 2, 'user reload recovery');
-    await assertUser('HomeKit Restored');
+    await assertArm('HomeKit Restored');
+
+    writeUsers({ '1': 'Installer', '2': 'Master', '4': 'HomeKit Restored' });
+    await waitFor(() => log().includes('Reloaded 3 user(s)'), 'walk-test user reload');
+    // User-supplied VISTA captures: walk test started by user 1, ended by user 2.
+    await assertUser('1607010010', 'Walk Test Started', 1, 'Installer');
+    await assertUser('3607010020', 'Walk Test Ended', 2, 'Master');
 
     await sendMessage(udpPort, 'Zone Open: 2');
     await waitFor(() => log().includes('Timer set: Back Door') && sheetsEvent('Zone Open', 'Back Door'), 'initial open');
@@ -141,6 +149,14 @@ test('reloads zone and user names, retaining valid mappings and alert/bypass sta
     await sendMessage(udpPort, 'Alarm Zone: 2');
     await waitFor(() => sheetsEvent('Alarm', 'Kitchen Back Door')
       && ntfyRequest('Alarm: Kitchen Back Door'), 'updated alarm');
+
+    await sendMessage(udpPort, 'Alarm Zone: 3');
+    await waitFor(() => ntfyRequest('Alarm: New Garage Door'), 'plain alarm on bypassed zone still alerts');
+
+    await sendMessage(udpPort, 'CID Event: 1130010030');
+    await waitFor(() => requests().some(request => request.hostname === 'ntfy.sh'
+      && decodeTitle(request.title).includes('Alarm: New Garage Door')
+      && JSON.stringify(request).includes('1130010030')), 'CID alarm on bypassed zone still alerts');
     await waitFor(() => log().includes('Alert rule triggered: Kitchen Back Door has been open')
       && ntfyRequest('Kitchen Back Door open'), 'duration alert');
 
