@@ -105,6 +105,9 @@ test('reloads names throughout the running listener without resetting alert or b
     await sendMessage(udpPort, 'Alarm Zone: 2');
     await waitFor(() => sheetsEvent('Alarm', 'Kitchen Back Door')
       && ntfyRequest('Alarm: Kitchen Back Door'), 'updated alarm');
+
+    await sendMessage(udpPort, 'CID Event: 1130010030');
+    await waitFor(() => ntfyRequest('Alarm: New Garage Door'), 'CID alarm on bypassed zone still alerts');
     await waitFor(() => log().includes('Alert rule triggered: Kitchen Back Door has been open')
       && ntfyRequest('Kitchen Back Door open'), 'duration alert');
 

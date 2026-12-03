@@ -289,6 +289,7 @@ function parseSyslogMessage(raw, zones) {
     if (cid) {
       result.event = cid.event;
       result.partition = cid.partition;
+      result.cidCode = cid.eventCode;
       let subjectStr = '';
       if (cid.isZone) {
         if (cid.zoneOrUser) {
