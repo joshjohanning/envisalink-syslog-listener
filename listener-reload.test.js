@@ -105,6 +105,14 @@ test('reloads names throughout the running listener without resetting alert or b
     await sendMessage(udpPort, 'Alarm Zone: 2');
     await waitFor(() => sheetsEvent('Alarm', 'Kitchen Back Door')
       && ntfyRequest('Alarm: Kitchen Back Door'), 'updated alarm');
+    await sendMessage(udpPort, 'CID Event: 1381010020');
+    await sendMessage(udpPort, 'CID Event: 1384010030');
+    await sendMessage(udpPort, 'CID Event: 1302010000');
+    await waitFor(() => ntfyRequest('Trouble: Kitchen Back Door')
+      && ntfyRequest('Low Battery: System')
+      && log().includes('Alert suppressed (bypass active): RF Sensor Low Battery for New Garage Door'),
+    'trouble and low battery notifications');
+    expect(ntfyRequest('Low Battery: New Garage Door')).toBeUndefined();
     await waitFor(() => log().includes('Alert rule triggered: Kitchen Back Door has been open')
       && ntfyRequest('Kitchen Back Door open'), 'duration alert');
 

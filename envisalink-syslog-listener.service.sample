@@ -26,6 +26,10 @@ RestartSec=10
 
 # Optional: send ntfy push notifications on alarm events (default: true when NTFY_TOPIC is set)
 # Environment=NTFY_ON_ALARM=true
+# Optional: ntfy on trouble events, e.g. RF supervision loss (default: true)
+# Environment=NTFY_ON_TROUBLE=true
+# Optional: ntfy on system or sensor low battery (default: true)
+# Environment=NTFY_ON_LOW_BATTERY=true
 
 # Optional: heartbeat monitoring -- alert if no activity (in minutes, 0 = disabled)
 # Environment=HEARTBEAT_MINUTES=1440

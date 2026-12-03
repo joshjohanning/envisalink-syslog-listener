@@ -65,6 +65,8 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--emailOnOpen` | `false` | Send email when any zone opens |
 | `--emailOnAlarm` | `true` | Send email on alarm events |
 | `--ntfyOnAlarm` | `true` | Send ntfy push notification on alarm events |
+| `--ntfyOnTrouble` | `true` | Send ntfy push notification on trouble events (RF supervision loss, sensor trouble/tamper, RF jam) |
+| `--ntfyOnLowBattery` | `true` | Send ntfy push notification on system or wireless sensor low battery |
 | `--emailFrom` | env var | From address for email alerts (e.g., `"EnvisaLink <alerts@example.com>"`) |
 | `--emailTo` | env var | Comma-separated list of email recipients |
 | `--GOOGLE_SHEETS_WEBHOOK` | env var | Google Apps Script web app URL for logging to Sheets |
@@ -281,6 +283,16 @@ Environment=NTFY_TOPIC=my-envisalink-alerts
 ```
 
 > **Tip:** Your topic name is the only thing keeping notifications private. Use something unique and hard to guess.
+
+### What triggers ntfy
+
+| Event | Priority | Toggle (flag / env var) |
+| --- | --- | --- |
+| Alarm (burglary, fire, panic, etc.) | max | `--ntfyOnAlarm` / `NTFY_ON_ALARM` |
+| Trouble -- RF supervision loss (CID 381), sensor trouble (380), sensor tamper (383), fire trouble (373), RF jam (344), expansion module failure (333), `Zone Trouble`/`Zone Tamper` | high | `--ntfyOnTrouble` / `NTFY_ON_TROUBLE` |
+| Low battery -- system (CID 302, 309, 311), wireless sensor (384, includes the zone), expansion module (338) | default | `--ntfyOnLowBattery` / `NTFY_ON_LOW_BATTERY` |
+
+All three default to on. Restores (e.g., trouble cleared) are logged but do not notify, and alerts for [bypassed](#notification-bypass) zones are suppressed. The panel only sends trouble/battery CID events if it is programmed to report them (check the trouble and low battery report codes in your panel's reporting fields).
 
 ## Google Sheets Logging
 

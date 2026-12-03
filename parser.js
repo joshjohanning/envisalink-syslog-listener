@@ -32,11 +32,17 @@ const CID_EVENT_CODES = {
   '301': 'AC Power Loss',
   '302': 'Low Battery',
   '305': 'System Reset',
+  '309': 'Battery Test Failure',
+  '311': 'Battery Missing/Dead',
+  '333': 'Expansion Module Failure',
+  '338': 'Expansion Module Low Battery',
+  '344': 'RF Receiver Jam',
   '350': 'Communication Failure',
   '373': 'Fire Trouble',
   '380': 'Sensor Trouble',
-  '381': 'Loss of Supervision',
+  '381': 'Loss of Supervision (RF)',
   '383': 'Sensor Tamper',
+  '384': 'RF Sensor Low Battery',
   // Open/Close (arm/disarm)
   '400': 'Open/Close',
   '401': 'Open/Close by User',
@@ -56,6 +62,12 @@ const CID_EVENT_CODES = {
   '602': 'Periodic Test',
   '616': 'Service Request'
 };
+
+// Trouble conditions that make the keypad beep (e.g., RF supervision loss)
+const CID_TROUBLE_CODES = ['333', '344', '373', '380', '381', '383'];
+const CID_LOW_BATTERY_CODES = ['302', '309', '311', '338', '384'];
+// Codes whose CCC field is a zone number rather than a user number
+const CID_ZONE_CODES = ['373', '380', '381', '383', '384'];
 
 /**
  * Parses a CID (Contact ID) event string like "1441010020".
@@ -92,6 +104,13 @@ function parseCID(cidStr) {
     event = qualifier === '3' ? 'Alarm Restore' : 'Alarm';
   } else {
     event = codeInfo || `CID ${eventCode}`;
+    if (qualifier === '3') event += ' Restore';
+  }
+
+  let alertType = null;
+  if (qualifier === '1') {
+    if (CID_TROUBLE_CODES.includes(eventCode)) alertType = 'trouble';
+    else if (CID_LOW_BATTERY_CODES.includes(eventCode)) alertType = 'lowBattery';
   }
 
   return {
@@ -100,6 +119,8 @@ function parseCID(cidStr) {
     event,
     partition,
     zoneOrUser,
+    isZone: CID_ZONE_CODES.includes(eventCode),
+    alertType,
     description: codeInfo || `Unknown (${eventCode})`
   };
 }
@@ -144,7 +165,8 @@ function parseSyslogMessage(raw, zones) {
     event: null,
     zone: null,
     zoneName: null,
-    message: null
+    message: null,
+    alertType: null
   };
 
   // Strip syslog header - find the content after "]: " or after the app name
@@ -180,6 +202,7 @@ function parseSyslogMessage(raw, zones) {
     result.event = `Zone ${action}`;
     result.zone = parseInt(zoneMatch[2], 10);
     result.zoneName = getZoneName(zones, result.zone);
+    if (/^(trouble|tamper)$/i.test(action)) result.alertType = 'trouble';
     return result;
   }
 
@@ -221,8 +244,16 @@ function parseSyslogMessage(raw, zones) {
     if (cid) {
       result.event = cid.event;
       result.partition = cid.partition;
-      result.user = cid.zoneOrUser;
-      const userStr = cid.zoneOrUser ? `, user ${cid.zoneOrUser}` : '';
+      if (cid.alertType) result.alertType = cid.alertType;
+      let userStr = '';
+      if (cid.isZone && cid.zoneOrUser) {
+        result.zone = cid.zoneOrUser;
+        result.zoneName = getZoneName(zones, result.zone);
+        userStr = `, zone ${cid.zoneOrUser}`;
+      } else {
+        result.user = cid.zoneOrUser;
+        if (cid.zoneOrUser) userStr = `, user ${cid.zoneOrUser}`;
+      }
       const partStr = cid.partition ? `partition ${cid.partition}` : '';
       result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${userStr})`;
       return result;

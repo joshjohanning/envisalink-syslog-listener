@@ -404,6 +404,51 @@ describe('parseSyslogMessage - CID alarm restore', () => {
   });
 });
 
+// ---- parseSyslogMessage: trouble and low battery ----
+
+describe('parseSyslogMessage - trouble and low battery', () => {
+  test('CID RF supervision loss is a zone trouble alert', () => {
+    const result = parseSyslogMessage('<166>ENVISALINK[x]: CID Event: 1381010030', testZones);
+    expect(result.event).toBe('Loss of Supervision (RF)');
+    expect(result.alertType).toBe('trouble');
+    expect(result.zone).toBe(3);
+    expect(result.zoneName).toBe('Garage Door');
+    expect(result.message).toContain('zone 3');
+  });
+
+  test('CID RF sensor low battery is a zone low battery alert', () => {
+    const result = parseSyslogMessage('<166>ENVISALINK[x]: CID Event: 1384010020', testZones);
+    expect(result.alertType).toBe('lowBattery');
+    expect(result.zoneName).toBe('Back Door');
+  });
+
+  test('CID system low battery has no zone', () => {
+    const result = parseSyslogMessage('<166>ENVISALINK[x]: CID Event: 1302010000', testZones);
+    expect(result.event).toBe('Low Battery');
+    expect(result.alertType).toBe('lowBattery');
+    expect(result.zone).toBeNull();
+  });
+
+  test('CID trouble restore is labeled and does not alert', () => {
+    const result = parseSyslogMessage('<166>ENVISALINK[x]: CID Event: 3381010030', testZones);
+    expect(result.event).toBe('Loss of Supervision (RF) Restore');
+    expect(result.alertType).toBeNull();
+  });
+
+  test('plain-text Zone Trouble is a trouble alert', () => {
+    const result = parseSyslogMessage('<134>evl4 ENVISALINK[1]: Zone Trouble: 002', testZones);
+    expect(result.alertType).toBe('trouble');
+    expect(result.zone).toBe(2);
+  });
+
+  test('arm/disarm CID still reports user, not zone', () => {
+    const result = parseSyslogMessage('<166>ENVISALINK[x]: CID Event: 1441010020', testZones);
+    expect(result.zone).toBeNull();
+    expect(result.user).toBe(2);
+    expect(result.alertType).toBeNull();
+  });
+});
+
 // ---- parseSyslogMessage: zone 99 keypad panic ----
 
 describe('parseSyslogMessage - keypad panic zone 99', () => {

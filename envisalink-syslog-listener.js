@@ -23,6 +23,9 @@
 //     --MAILGUN_DOMAIN    Mailgun domain (or set env var)
 //     --emailOnOpen       Send email when a zone opens (default: false)
 //     --emailOnAlarm      Send email on alarm events (default: true)
+//     --ntfyOnAlarm       Send ntfy on alarm events (default: true)
+//     --ntfyOnTrouble     Send ntfy on trouble events, e.g. RF supervision loss (default: true)
+//     --ntfyOnLowBattery  Send ntfy on system or sensor low battery (default: true)
 //     --emailFrom         From address for email alerts (or set env var EMAIL_FROM)
 //     --emailTo           Comma-separated recipient list (or set env var EMAIL_TO)
 //     --GOOGLE_SHEETS_WEBHOOK  Google Apps Script URL for logging to Sheets
@@ -61,6 +64,8 @@ const argv = yargs(hideBin(process.argv))
   .option('emailOnOpen', { type: 'boolean', default: false, describe: 'Send email when a zone opens' })
   .option('emailOnAlarm', { type: 'boolean', default: true, describe: 'Send email on alarm events' })
   .option('ntfyOnAlarm', { type: 'boolean', default: true, describe: 'Send ntfy push notification on alarm events' })
+  .option('ntfyOnTrouble', { type: 'boolean', default: true, describe: 'Send ntfy push notification on trouble events (e.g., RF supervision loss)' })
+  .option('ntfyOnLowBattery', { type: 'boolean', default: true, describe: 'Send ntfy push notification on system or sensor low battery' })
   .option('GOOGLE_SHEETS_WEBHOOK', { type: 'string', default: '', describe: 'Google Apps Script web app URL for logging to Google Sheets' })
   .option('NTFY_TOPIC', { type: 'string', default: '', describe: 'ntfy.sh topic for push notifications (e.g., my-envisalink-alerts)' })
   .option('emailFrom', { type: 'string', default: '', describe: 'From address for email alerts (e.g., "EnvisaLink <alerts@example.com>")' })
@@ -82,9 +87,12 @@ const MAILGUN_API_KEY = argv.MAILGUN_API_KEY || process.env.MAILGUN_API_KEY || '
 const MAILGUN_DOMAIN = argv.MAILGUN_DOMAIN || process.env.MAILGUN_DOMAIN || '';
 const EMAIL_ON_OPEN = argv.emailOnOpen;
 const EMAIL_ON_ALARM = argv.emailOnAlarm;
-const NTFY_ON_ALARM = process.env.NTFY_ON_ALARM !== undefined
-  ? ['1', 'true', 'yes', 'on'].includes(process.env.NTFY_ON_ALARM.toLowerCase())
-  : argv.ntfyOnAlarm;
+const envFlag = (name, fallback) => process.env[name] !== undefined
+  ? ['1', 'true', 'yes', 'on'].includes(process.env[name].toLowerCase())
+  : fallback;
+const NTFY_ON_ALARM = envFlag('NTFY_ON_ALARM', argv.ntfyOnAlarm);
+const NTFY_ON_TROUBLE = envFlag('NTFY_ON_TROUBLE', argv.ntfyOnTrouble);
+const NTFY_ON_LOW_BATTERY = envFlag('NTFY_ON_LOW_BATTERY', argv.ntfyOnLowBattery);
 const GOOGLE_SHEETS_WEBHOOK = argv.GOOGLE_SHEETS_WEBHOOK || process.env.GOOGLE_SHEETS_WEBHOOK || '';
 const NTFY_TOPIC = argv.NTFY_TOPIC || process.env.NTFY_TOPIC || '';
 const EMAIL_FROM = argv.emailFrom || process.env.EMAIL_FROM || '';
@@ -639,7 +647,7 @@ server.on('message', async (msg, rinfo) => {
 
   // Send email alerts based on configuration (skip if zone is bypassed)
   const zoneBypassedForAlerts = parsed.zone !== null && bypassServer.isBypassed(String(parsed.zone));
-  if (zoneBypassedForAlerts && (parsed.event === 'Alarm' || (EMAIL_ON_OPEN && parsed.event === 'Zone Open'))) {
+  if (zoneBypassedForAlerts && (parsed.event === 'Alarm' || parsed.alertType || (EMAIL_ON_OPEN && parsed.event === 'Zone Open'))) {
     logToFile(`Alert suppressed (bypass active): ${parsed.event} for ${parsed.zoneName}`);
   }
 
@@ -656,6 +664,15 @@ server.on('message', async (msg, rinfo) => {
         `Event: ${parsed.event}\nZone: ${parsed.zoneName || 'N/A'}\nMessage: ${parsed.message}\nTime: ${formatLocalTime(parsed.timestamp)}`,
         'max'
       );
+    }
+  }
+
+  if (!zoneBypassedForAlerts) {
+    const details = `Event: ${parsed.event}\nZone: ${parsed.zoneName || 'N/A'}\nMessage: ${parsed.message}\nTime: ${formatLocalTime(parsed.timestamp)}`;
+    if (parsed.alertType === 'trouble' && NTFY_ON_TROUBLE) {
+      await sendNtfy(`⚠️ Trouble: ${parsed.zoneName || parsed.event}`, details, 'high');
+    } else if (parsed.alertType === 'lowBattery' && NTFY_ON_LOW_BATTERY) {
+      await sendNtfy(`🪫 Low Battery: ${parsed.zoneName || 'System'}`, details, 'default');
     }
   }
 
