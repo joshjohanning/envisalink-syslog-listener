@@ -25,18 +25,31 @@ const CID_EVENT_CODES = {
   '130': 'Burglary Alarm',
   '131': 'Perimeter Alarm',
   '132': 'Interior Alarm',
+  '133': '24-Hour Burglary Alarm',
   '134': 'Entry/Exit Alarm',
+  '135': 'Day/Night Alarm',
   '137': 'Tamper Alarm',
   '140': 'General Alarm',
+  '150': '24-Hour Auxiliary Alarm',
+  '162': 'Carbon Monoxide Alarm',
   // Supervisory / Trouble
+  '200': 'Fire Supervisory',
   '301': 'AC Power Loss',
   '302': 'Low Battery',
   '305': 'System Reset',
+  '309': 'Battery Test Failure',
+  '311': 'Battery Missing',
+  '344': 'RF Jam',
   '350': 'Communication Failure',
+  '354': 'Failure to Communicate',
   '373': 'Fire Trouble',
+  '374': 'Exit Error Alarm',
   '380': 'Sensor Trouble',
   '381': 'Loss of Supervision',
   '383': 'Sensor Tamper',
+  '384': 'RF Low Battery',
+  // Bypass
+  '570': 'Zone Bypass',
   // Open/Close (arm/disarm)
   '400': 'Open/Close',
   '401': 'Open/Close by User',
@@ -87,6 +100,15 @@ const QUALIFIED_EVENTS = {
 };
 
 /**
+ * Whether the CCC field of a CID event is a zone (alarms, supervisory, troubles,
+ * bypasses, point tests) rather than a user (open/close, programming, walk test).
+ */
+function isZoneCode(eventCode) {
+  const code = parseInt(eventCode, 10);
+  return (code >= 100 && code < 400) || (code >= 500 && code < 600) || code === 611 || code === 612;
+}
+
+/**
  * Parses a CID (Contact ID) event string like "1441010020".
  * @param {string} cidStr - The raw CID numeric string (10 digits)
  * @returns {Object|null} Parsed CID data or null if invalid
@@ -105,6 +127,7 @@ function parseCID(cidStr) {
   let event;
   const isArm = ['400', '401', '402', '403', '404', '407', '408', '409', '441', '442', '443'].includes(eventCode);
   const isAlarm = parseInt(eventCode, 10) >= 100 && parseInt(eventCode, 10) < 200;
+  const isTroubleRestore = qualifier === '3' && parseInt(eventCode, 10) >= 200 && parseInt(eventCode, 10) < 400;
 
   if (isArm) {
     if (qualifier === '1') {
@@ -118,6 +141,8 @@ function parseCID(cidStr) {
     event = qualifier === '3' ? 'Alarm Restore' : 'Alarm';
   } else if (QUALIFIED_EVENTS[eventCode] && QUALIFIED_EVENTS[eventCode][qualifier]) {
     event = QUALIFIED_EVENTS[eventCode][qualifier];
+  } else if (isTroubleRestore) {
+    event = `${codeInfo || `CID ${eventCode}`} Restored`;
   } else {
     event = codeInfo || `CID ${eventCode}`;
   }
@@ -132,6 +157,8 @@ function parseCID(cidStr) {
     }
   } else if (QUALIFIED_EVENTS[eventCode] && QUALIFIED_EVENTS[eventCode][qualifier]) {
     description = event;
+  } else if (isTroubleRestore) {
+    description = `${description} Restored`;
   }
 
   return {
@@ -140,6 +167,7 @@ function parseCID(cidStr) {
     event,
     partition,
     zoneOrUser,
+    isZone: isZoneCode(eventCode),
     description
   };
 }
@@ -261,10 +289,19 @@ function parseSyslogMessage(raw, zones) {
     if (cid) {
       result.event = cid.event;
       result.partition = cid.partition;
-      result.user = cid.zoneOrUser;
-      const userStr = cid.zoneOrUser ? `, user ${cid.zoneOrUser}` : '';
+      let subjectStr = '';
+      if (cid.isZone) {
+        if (cid.zoneOrUser) {
+          result.zone = cid.zoneOrUser;
+          result.zoneName = getZoneName(zones, result.zone);
+          subjectStr = `, zone ${cid.zoneOrUser}`;
+        }
+      } else {
+        result.user = cid.zoneOrUser;
+        subjectStr = cid.zoneOrUser ? `, user ${cid.zoneOrUser}` : '';
+      }
       const partStr = cid.partition ? `partition ${cid.partition}` : '';
-      result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${userStr})`;
+      result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${subjectStr})`;
       return result;
     }
   }

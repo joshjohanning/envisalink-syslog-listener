@@ -417,7 +417,8 @@ Events captured include:
 - **Arm/disarm** -- via CID (Contact ID) events, including which user and partition (e.g., `Armed Away`, `Armed Stay`, `Disarmed from Away`)
 - **Walk test** -- CID 607 is logged as `Walk Test Started` / `Walk Test Ended`
 - **Alarm events** -- fire, burglary, panic, medical, and more
-- **CID events** -- parsed from Ademco Contact ID protocol codes
+- **Troubles** -- e.g., `Low Battery`, `Loss of Supervision`, `AC Power Loss`; restores (qualifier 3) are logged as `... Restored` (e.g., `Low Battery Restored`)
+- **CID events** -- parsed from Ademco Contact ID protocol codes. For alarm, trouble, and bypass codes the 3-digit field is reported as the zone (with its friendly name), and for arm/disarm and other codes as the user
 
 > **Note:** Honeywell Vista panels report Away (and Maximum) arming as CID 401 and Stay, Night-Stay, and Instant arming as CID 441. Night-Stay therefore appears as `Armed Stay`; distinguishing it requires the TPI partition state.
 

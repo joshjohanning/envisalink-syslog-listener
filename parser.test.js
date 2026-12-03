@@ -350,6 +350,34 @@ describe('parseSyslogMessage - CID events', () => {
     expect(result.message).toContain('Burglary Alarm');
   });
 
+  test('reports zone (not user) for trouble codes and labels restores', () => {
+    const lost = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1381010030', testZones);
+    expect(lost.event).toBe('Loss of Supervision');
+    expect(lost.zone).toBe(3);
+    expect(lost.zoneName).toBe('Garage Door');
+    expect(lost.user).toBeUndefined();
+    expect(lost.message).toBe('CID Event: 1381010030 (Loss of Supervision, partition 1, zone 3)');
+
+    const restored = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3302010030', testZones);
+    expect(restored.event).toBe('Low Battery Restored');
+    expect(restored.zone).toBe(3);
+    expect(restored.message).toBe('CID Event: 3302010030 (Low Battery Restored, partition 1, zone 3)');
+  });
+
+  test('omits zone for system-level troubles with zone 000', () => {
+    const result = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3301010000', testZones);
+    expect(result.event).toBe('AC Power Loss Restored');
+    expect(result.zone).toBeNull();
+    expect(result.message).toBe('CID Event: 3301010000 (AC Power Loss Restored, partition 1)');
+  });
+
+  test('reports zone for CID alarm events', () => {
+    const result = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1123010990', testZones);
+    expect(result.zone).toBe(99);
+    expect(result.zoneName).toBe('Zone 99');
+    expect(result.message).toBe('CID Event: 1123010990 (Audible Panic, partition 1, zone 99)');
+  });
+
   test('parses CID with unknown code as Other', () => {
     const raw = '<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1999010010';
     const result = parseSyslogMessage(raw, testZones);
