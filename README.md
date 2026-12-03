@@ -414,9 +414,12 @@ The EnvisaLink 4 has a built-in syslog client that sends zone events over UDP. T
 Events captured include:
 
 - **Zone events** -- open, close, alarm, trouble, tamper, restore
-- **Arm/disarm** -- via CID (Contact ID) events, including which user and partition
+- **Arm/disarm** -- via CID (Contact ID) events, including which user and partition (e.g., `Armed Away`, `Armed Stay`, `Disarmed from Away`)
+- **Walk test** -- CID 607 is logged as `Walk Test Started` / `Walk Test Ended`
 - **Alarm events** -- fire, burglary, panic, medical, and more
 - **CID events** -- parsed from Ademco Contact ID protocol codes
+
+> **Note:** Honeywell Vista panels report Away (and Maximum) arming as CID 401 and Stay, Night-Stay, and Instant arming as CID 441. Night-Stay therefore appears as `Armed Stay`; distinguishing it requires the TPI partition state.
 
 ### Duplicate alarm notifications
 

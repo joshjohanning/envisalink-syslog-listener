@@ -7,7 +7,7 @@
  * Qualifier: 1 = new event (opening/disarm), 3 = restore (closing/arm)
  *
  * Note: Not all CID codes are confirmed to be sent via syslog by the EVL4.
- * Arm/disarm (441/442/443) are confirmed. Other codes are included for
+ * Arm/disarm (401/441) and walk test (607) are confirmed on a Vista panel. Other codes are included for
  * completeness in case they appear, but some (e.g., zone bypass 570) are
  * known NOT to be sent via syslog.
  *
@@ -51,10 +51,39 @@ const CID_EVENT_CODES = {
   '441': 'Armed Stay/Disarmed',
   '442': 'Armed Away/Disarmed',
   '443': 'Armed Night/Disarmed',
-  // Test
+  // Test / programming
   '601': 'Manual Test',
   '602': 'Periodic Test',
-  '616': 'Service Request'
+  '603': 'Periodic RF Transmission',
+  '604': 'Fire Test',
+  '605': 'Status Report',
+  '606': 'Listen-In',
+  '607': 'Walk Test Mode',
+  '608': 'Periodic Test (trouble present)',
+  '611': 'Point Tested OK',
+  '612': 'Point Not Tested',
+  '616': 'Service Request',
+  '627': 'Program Mode Entry',
+  '628': 'Program Mode Exit'
+};
+
+/**
+ * Arm mode reported by each open/close code when armed (qualifier 3).
+ * Honeywell Vista panels report Away/Maximum as 401 and Stay/Night-Stay/Instant
+ * as 441, so Night-Stay cannot be distinguished from Stay via CID alone.
+ */
+const ARM_MODES = {
+  '401': 'Away',
+  '441': 'Stay',
+  '442': 'Away',
+  '443': 'Night'
+};
+
+/**
+ * Codes whose event name depends on the qualifier (1 = start, 3 = end).
+ */
+const QUALIFIED_EVENTS = {
+  '607': { '1': 'Walk Test Started', '3': 'Walk Test Ended' }
 };
 
 /**
@@ -81,17 +110,28 @@ function parseCID(cidStr) {
     if (qualifier === '1') {
       event = 'Disarmed';
     } else if (qualifier === '3') {
-      if (eventCode === '441') event = 'Armed Stay';
-      else if (eventCode === '442') event = 'Armed Away';
-      else if (eventCode === '443') event = 'Armed Night';
-      else event = 'Armed';
+      event = ARM_MODES[eventCode] ? `Armed ${ARM_MODES[eventCode]}` : 'Armed';
     } else {
       event = codeInfo || `CID ${eventCode}`;
     }
   } else if (isAlarm) {
     event = qualifier === '3' ? 'Alarm Restore' : 'Alarm';
+  } else if (QUALIFIED_EVENTS[eventCode] && QUALIFIED_EVENTS[eventCode][qualifier]) {
+    event = QUALIFIED_EVENTS[eventCode][qualifier];
   } else {
     event = codeInfo || `CID ${eventCode}`;
+  }
+
+  let description = codeInfo || `Unknown (${eventCode})`;
+  if (isArm && (qualifier === '1' || qualifier === '3')) {
+    const mode = ARM_MODES[eventCode];
+    if (qualifier === '3') {
+      description = event;
+    } else {
+      description = mode ? `Disarmed from ${mode}` : 'Disarmed';
+    }
+  } else if (QUALIFIED_EVENTS[eventCode] && QUALIFIED_EVENTS[eventCode][qualifier]) {
+    description = event;
   }
 
   return {
@@ -100,7 +140,7 @@ function parseCID(cidStr) {
     event,
     partition,
     zoneOrUser,
-    description: codeInfo || `Unknown (${eventCode})`
+    description
   };
 }
 

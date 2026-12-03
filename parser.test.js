@@ -302,8 +302,7 @@ describe('parseSyslogMessage - CID events', () => {
     expect(result.event).toBe('Armed Stay');
     expect(result.user).toBe(2);
     expect(result.partition).toBe(1);
-    expect(result.message).toContain('Armed Stay/Disarmed');
-    expect(result.message).toContain('user 2');
+    expect(result.message).toBe('CID Event: 3441010020 (Armed Stay, partition 1, user 2)');
   });
 
   test('parses CID Disarmed from real EVL4 message', () => {
@@ -319,6 +318,29 @@ describe('parseSyslogMessage - CID events', () => {
     const result = parseSyslogMessage(raw, testZones);
     expect(result.event).toBe('Armed Away');
     expect(result.user).toBe(1);
+  });
+
+  test('parses Vista away arm/disarm (code 401) consistently with stay', () => {
+    const armed = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3401010040', testZones);
+    expect(armed.event).toBe('Armed Away');
+    expect(armed.message).toBe('CID Event: 3401010040 (Armed Away, partition 1, user 4)');
+
+    const disarmed = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1401010020', testZones);
+    expect(disarmed.event).toBe('Disarmed');
+    expect(disarmed.message).toBe('CID Event: 1401010020 (Disarmed from Away, partition 1, user 2)');
+
+    const disarmedStay = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1441010020', testZones);
+    expect(disarmedStay.message).toBe('CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2)');
+  });
+
+  test('parses walk test mode (code 607) start and end', () => {
+    const started = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 1607010010', testZones);
+    expect(started.event).toBe('Walk Test Started');
+    expect(started.message).toBe('CID Event: 1607010010 (Walk Test Started, partition 1, user 1)');
+
+    const ended = parseSyslogMessage('<166>ENVISALINK[001C2A02BB1F]:  CID Event: 3607010020', testZones);
+    expect(ended.event).toBe('Walk Test Ended');
+    expect(ended.message).toBe('CID Event: 3607010020 (Walk Test Ended, partition 1, user 2)');
   });
 
   test('parses CID alarm event', () => {
