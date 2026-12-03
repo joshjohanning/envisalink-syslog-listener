@@ -22,7 +22,7 @@ function describeCidEvent(eventCode, qualifier, meta, panelType) {
       ? (mode ? `Armed ${mode}` : 'Armed')
       : 'Disarmed';
     const label = qualifierType === 'restore' ? event : (mode ? `Disarmed from ${mode}` : 'Disarmed');
-    const description = base === `Armed ${mode}` ? label : `${label} - ${base}`;
+    const description = eventCode === '401' || base === `Armed ${mode}` ? label : `${label} - ${base}`;
     return { event, description, armMode: mode };
   }
 

@@ -76,8 +76,8 @@ const argv = yargs(hideBin(process.argv))
   .option('emailFrom', { type: 'string', default: '', describe: 'From address for email alerts (e.g., "EnvisaLink <alerts@example.com>")' })
   .option('emailTo', { type: 'string', default: '', describe: 'Comma-separated list of email recipients' })
   .option('rulesPath', { type: 'string', default: path.join(__dirname, 'rules.json'), describe: 'Path to alert rules config' })
-  .option('heartbeatMinutes', { type: 'number', default: 0, describe: 'Alert if no syslog activity for this many minutes (0 = disabled)' })
-  .option('heartbeatChannel', { type: 'string', default: 'all', describe: 'Heartbeat alert channel: all, email, ntfy (default: all)' })
+  .option('heartbeatMinutes', { type: 'number', describe: 'Alert if no syslog activity for this many minutes (default: 0 = disabled)' })
+  .option('heartbeatChannel', { type: 'string', describe: 'Heartbeat alert channel: all, email, ntfy (default: all)' })
   .option('apiPort', { type: 'number', describe: 'HTTP port for the bypass API server (default: 3000)' })
   .option('panelType', { type: 'string', describe: 'Alarm panel type for CID labels: generic, honeywell, dsc (default: generic)' })
   .option('bypassPath', { type: 'string', describe: 'Path to bypass persistence file (default: ./bypasses.json)' })
@@ -109,8 +109,8 @@ const NTFY_TOPIC = argv.NTFY_TOPIC || process.env.NTFY_TOPIC || '';
 const EMAIL_FROM = argv.emailFrom || process.env.EMAIL_FROM || '';
 const EMAIL_TO = (argv.emailTo || process.env.EMAIL_TO || '').split(',').map(s => s.trim()).filter(Boolean);
 const RULES_PATH = argv.rulesPath;
-const HEARTBEAT_MINUTES = argv.heartbeatMinutes || parseInt(process.env.HEARTBEAT_MINUTES, 10) || 0;
-const HEARTBEAT_CHANNEL = (argv.heartbeatChannel || process.env.HEARTBEAT_CHANNEL || 'all').toLowerCase();
+const HEARTBEAT_MINUTES = argv.heartbeatMinutes ?? (parseInt(process.env.HEARTBEAT_MINUTES, 10) || 0);
+const HEARTBEAT_CHANNEL = (argv.heartbeatChannel ?? process.env.HEARTBEAT_CHANNEL ?? 'all').toLowerCase();
 const API_PORT = argv.apiPort || parseInt(process.env.API_PORT, 10) || 3000;
 const PANEL_TYPE_SETTING = String(argv.panelType || process.env.PANEL_TYPE || 'generic').trim().toLowerCase();
 const PANEL_TYPE = PANEL_TYPES.includes(PANEL_TYPE_SETTING) ? PANEL_TYPE_SETTING : 'generic';
@@ -145,11 +145,14 @@ try {
 
 // Load user names (optional - no auto-create; user numbers are used as-is if missing)
 let users = {};
+let usersConfigStatus = 'missing; user numbers will be used as-is';
 if (fs.existsSync(USERS_PATH)) {
   try {
     users = parseUsersConfig(fs.readFileSync(USERS_PATH, 'utf8'));
+    usersConfigStatus = `${Object.keys(users).length} user(s) loaded${Object.keys(users).length === 0 ? '; empty mapping' : ''}`;
     logToFile(`Loaded ${Object.keys(users).length} user(s) from ${USERS_PATH}`);
   } catch (err) {
+    usersConfigStatus = `invalid or unreadable; user numbers will be used as-is: ${err.message}`;
     logToFile(`Warning: Could not load users file (${USERS_PATH}): ${err.message}. User numbers will be used as-is.`);
   }
 }
@@ -695,6 +698,9 @@ server.on('listening', () => {
   console.log(`EnvisaLink syslog listener started on UDP port ${addr.port}`);
   console.log(`Logging to: ${LOG_PATH}`);
   console.log(`Zones config: ${ZONES_PATH} (${Object.keys(zones).length} zone(s) loaded)`);
+  const usersConfigSummary = `Users config: ${USERS_PATH} (${usersConfigStatus})`;
+  logToFile(usersConfigSummary);
+  if (!DEBUG) console.log(usersConfigSummary);
   if (PANEL_TYPE !== PANEL_TYPE_SETTING) {
     logToFile(`Unknown panel type "${PANEL_TYPE_SETTING}" -- using generic CID labels (valid: ${PANEL_TYPES.join(', ')})`);
   }
@@ -720,6 +726,11 @@ server.on('listening', () => {
   } else {
     console.log('ntfy: not configured (no topic)');
   }
+  const ntfyStatus = enabled => enabled ? 'enabled' : 'disabled';
+  const ntfyDeliveryStatus = !NTFY_TOPIC ? ' (delivery disabled: no topic)' : DRY_RUN ? ' (dry-run: delivery skipped)' : '';
+  const ntfyConfigSummary = `ntfy notifications: alarm=${ntfyStatus(NTFY_ON_ALARM)}, trouble=${ntfyStatus(NTFY_ON_TROUBLE)}, low battery=${ntfyStatus(NTFY_ON_LOW_BATTERY)}${ntfyDeliveryStatus}`;
+  logToFile(ntfyConfigSummary);
+  if (!DEBUG) console.log(ntfyConfigSummary);
   if (rules.length > 0) {
     console.log(`Alert rules: ${rules.length} rule(s) loaded from ${RULES_PATH}`);
   } else {

@@ -333,12 +333,12 @@ describe('parseSyslogMessage - actual VISTA-20P captures', () => {
     expect(honeywell.event).toBe('Armed Away');
     expect(honeywell.armMode).toBe('Away');
     expect(honeywell.user).toBe(4);
-    expect(honeywell.message).toBe('CID Event: 3401010040 (Armed Away - Open/Close by User, partition 1, user 4)');
+    expect(honeywell.message).toBe('CID Event: 3401010040 (Armed Away, partition 1, user 4)');
 
     const generic = evl('3401010040');
     expect(generic.event).toBe('Armed');
     expect(generic.armMode).toBeUndefined();
-    expect(generic.message).toBe('CID Event: 3401010040 (Armed - Open/Close by User, partition 1, user 4)');
+    expect(generic.message).toBe('CID Event: 3401010040 (Armed, partition 1, user 4)');
   });
 
   test('3441010040: STAY-family arming (captured as NIGHT-STAY) by User 4', () => {
@@ -356,10 +356,10 @@ describe('parseSyslogMessage - actual VISTA-20P captures', () => {
     expect(stay.message).toBe('CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2)');
 
     expect(evl('1401010020', null, HONEYWELL).message)
-      .toBe('CID Event: 1401010020 (Disarmed from Away - Open/Close by User, partition 1, user 2)');
+      .toBe('CID Event: 1401010020 (Disarmed from Away, partition 1, user 2)');
     const generic = evl('1401010020');
     expect(generic.event).toBe('Disarmed');
-    expect(generic.message).toBe('CID Event: 1401010020 (Disarmed - Open/Close by User, partition 1, user 2)');
+    expect(generic.message).toBe('CID Event: 1401010020 (Disarmed, partition 1, user 2)');
   });
 
   test('1607010010 and 3607010020: walk test started by User 1, ended by User 2', () => {
@@ -376,10 +376,12 @@ describe('parseSyslogMessage - actual VISTA-20P captures', () => {
   });
 
   test.each([
-    ['3401010040', 'Armed Away', 'Armed Away - Open/Close by User', 4, 'HomeKit'],
+    ['3401010040', 'Armed Away', 'Armed Away', 4, 'HomeKit'],
     ['3441010040', 'Armed Stay', 'Armed Stay', 4, 'HomeKit'],
+    ['1401010040', 'Disarmed', 'Disarmed from Away', 4, 'HomeKit'],
+    ['1441010040', 'Disarmed', 'Disarmed from Stay', 4, 'HomeKit'],
     ['1441010020', 'Disarmed', 'Disarmed from Stay', 2, 'Master'],
-    ['1401010020', 'Disarmed', 'Disarmed from Away - Open/Close by User', 2, 'Master'],
+    ['1401010020', 'Disarmed', 'Disarmed from Away', 2, 'Master'],
     ['1607010010', 'Walk Test Started', 'Walk Test Started', 1, 'Installer'],
     ['3607010020', 'Walk Test Ended', 'Walk Test Ended', 2, 'Master']
   ])('maps user on supplied Safewatch Pro 3000/VISTA-20P capture %s', (cid, event, description, user, name) => {
@@ -388,7 +390,7 @@ describe('parseSyslogMessage - actual VISTA-20P captures', () => {
       panelType: 'honeywell',
       users: { '1': 'Installer', '2': 'Master', '4': 'HomeKit' }
     });
-    expect(result).toMatchObject({ raw, event, identifierType: 'user', user, userName: name });
+    expect(result).toMatchObject({ raw, event, partition: 1, identifierType: 'user', user, userName: name });
     expect(result.message).toBe(`${raw} (${description}, partition 1, user ${user} (${name}))`);
   });
 });
