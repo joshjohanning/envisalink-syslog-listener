@@ -58,14 +58,15 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--port` | `514` | UDP port to listen on (514 requires `sudo`) |
 | `--logPath` | `./envisalink-syslog-listener.log` | Path to the log file |
 | `--zonesPath` | `./zones.json` | Path to zone name mappings |
+| `--usersPath` | `./users.json` | Path to panel user name mappings (optional) |
 | `--debug` | `false` | Enable verbose console output |
-| `--dryRun` | `false` | Skip sending emails |
+| `--dryRun` | `false` | Skip emails, ntfy notifications and Google Sheets posts |
 | `--MAILGUN_API_KEY` | env var | Mailgun API key |
 | `--MAILGUN_DOMAIN` | env var | Mailgun domain |
 | `--emailOnOpen` | `false` | Send email when any zone opens |
 | `--emailOnAlarm` | `true` | Send email on alarm events |
 | `--ntfyOnAlarm` | `true` | Send ntfy push notification on alarm events |
-| `--ntfyOnTrouble` | `true` | Send ntfy push notification on trouble events (RF supervision loss, sensor trouble/tamper, RF jam) |
+| `--ntfyOnTrouble` | `true` | Send ntfy push notifications on supervisory, system and sensor trouble events |
 | `--ntfyOnLowBattery` | `true` | Send ntfy push notification on system or wireless sensor low battery |
 | `--emailFrom` | env var | From address for email alerts (e.g., `"EnvisaLink <alerts@example.com>"`) |
 | `--emailTo` | env var | Comma-separated list of email recipients |
@@ -74,6 +75,7 @@ sudo node envisalink-syslog-listener.js --debug --dryRun
 | `--rulesPath` | `./rules.json` | Path to alert rules config |
 | `--heartbeatMinutes` | `0` | Alert if no syslog activity for N minutes (0 = disabled) |
 | `--heartbeatChannel` | `all` | Heartbeat alert channel: `all`, `email`, or `ntfy` |
+| `--panelType` | `generic` | Alarm panel type for CID labels: `generic`, `honeywell`, or `dsc` (or env `PANEL_TYPE`). See [Contact ID events](#contact-id-events) |
 | `--apiPort` | `3000` | HTTP port for the bypass API server |
 | `--bypassPath` | `./bypasses.json` | Path to bypass persistence file |
 
@@ -99,6 +101,8 @@ nano zones.json
 
 > **Note:** Zone-name changes are detected automatically after saving `zones.json`; restarting the app or service is not required. Invalid or temporarily unavailable files leave the last valid mapping in use.
 
+Numeric keys in both `zones.json` and `users.json` are normalized: `"04"` and `"004"` mean `"4"`. A file containing multiple keys for the same normalized number (e.g., `"04"` and `"4"`) is rejected rather than silently choosing one.
+
 ```json
 {
   "1": "Front Door",
@@ -109,6 +113,45 @@ nano zones.json
   "999": "Syslog Test Zone"
 }
 ```
+
+## User Configuration
+
+CID events with user identifiers include the panel user number (e.g., `CID Event: 1441010020` is a disarm by user `2`). To log a friendly name with that number, copy `users.sample.json` to `users.json` and map user numbers to names:
+
+```sh
+cp users.sample.json users.json
+nano users.json
+```
+
+```json
+{
+  "1": "Installer",
+  "2": "Master",
+  "3": "Partition 1 Master",
+  "4": "Josh",
+  "5": "Jane",
+  "33": "Partition 2 Master"
+}
+```
+
+> **Note:** User numbering depends on the panel. The sample follows Honeywell VISTA numbering (1 = installer, 2 = master). No master number or quick-arm identity is hardcoded. Identifier `000` parses as `0` and may mean no specific user; it is omitted from the friendly message unless you explicitly map `"0"` (for example, to `"Unspecified user"`). It does not universally mean Quick Arm.
+
+The log entry then reads `Disarmed: CID Event: 1441010020 (Disarmed from Stay, partition 1, user 2 (Master))`. Unmapped users are logged by number only.
+
+> **Note:** `users.json` is optional and is not created automatically. Use `--usersPath` to point to a different file. Changes are detected automatically after saving; restarting is not required. Invalid updates, duplicate normalized IDs, or a temporarily missing file leave the last valid mapping in use and log a warning.
+
+The following user-supplied Safewatch Pro 3000/VISTA-20P captures confirm user identification (these are not quick-arm captures):
+
+| CID payload | Observed action | User |
+|---|---|---|
+| `3401010040` | AWAY armed | 4 (HomeKit) |
+| `3441010040` | NIGHT-STAY armed | 4 (HomeKit) |
+| `1441010020` | Disarmed | 2 (Master) |
+| `1401010020` | Disarmed | 2 (Master) |
+| `1607010010` | Walk Test Started | 1 (Installer) |
+| `3607010020` | Walk Test Ended | 2 (Master) |
+
+See [Contact ID events](#contact-id-events) for identifier classification and which codes have been observed through EVL4 syslog.
 
 ## Alert Rules
 
@@ -290,12 +333,12 @@ Environment=NTFY_TOPIC=my-envisalink-alerts
 | Event | Priority | Toggle (flag / env var) |
 | --- | --- | --- |
 | Alarm (burglary, fire, panic, etc.) | max (5) | `--ntfyOnAlarm` / `NTFY_ON_ALARM` |
-| Trouble -- RF supervision loss (CID 381), sensor trouble (380), sensor tamper (383), fire trouble (373), RF jam (344), expansion module failure (333), `Zone Trouble`/`Zone Tamper` | high (4) | `--ntfyOnTrouble` / `NTFY_ON_TROUBLE` |
-| Low battery -- system (CID 302, 309, 311), wireless sensor (384, includes the zone), expansion module (338) | default (3) | `--ntfyOnLowBattery` / `NTFY_ON_LOW_BATTERY` |
+| Trouble or supervisory -- all CID codes in those categories, including AC power loss (301), siren trouble (321), module faults (333, 341), RF jamming (344), communication faults (351, 353, 354), fire trouble (373), supervision loss (381, 382), sensor trouble/tamper (380, 383), and plain-text `Zone Trouble`/`Zone Tamper` | high (4) | `--ntfyOnTrouble` / `NTFY_ON_TROUBLE` |
+| Low battery -- all CID codes in the battery category, including system (302, 309, 311), expansion module (338), and wireless sensor (384) | default (3) | `--ntfyOnLowBattery` / `NTFY_ON_LOW_BATTERY` |
 
-All three default to on when `NTFY_TOPIC` is configured. Each toggle is independent; explicit CLI flags override its environment variable, which overrides the default. For example, `--ntfyOnTrouble=false` disables trouble pushes without disabling alarms or low-battery pushes. Environment values accept `true`/`false`, `1`/`0`, `yes`/`no`, or `on`/`off` (case-insensitive); invalid values fail startup rather than silently disabling alerts.
+All three default to on when `NTFY_TOPIC` is configured. Each toggle is independent; explicit CLI flags override its environment variable, which overrides the default. For example, `--ntfyOnTrouble=false` disables trouble pushes without disabling alarms or low-battery pushes. Environment values accept `true`/`false`, `1`/`0`, `yes`/`no`, or `on`/`off` (case-insensitive); an invalid value fails startup unless a CLI flag overrides it.
 
-Restores (e.g., trouble cleared) are logged but do not send new trouble or low-battery notifications. These security/system-health alerts still notify for [bypassed](#notification-bypass) zones; notification bypass only mutes routine zone-open and duration alerts.
+CID alarm, trouble, supervisory, and battery notifications are sent only for new events (qualifier `1`). Restores (qualifier `3`) and still-present reports (qualifier `6`) remain in the event history but do not send notifications or schedule reminders. A new event after a restore notifies normally. These security/system-health alerts still notify for [bypassed](#notification-bypass) zones; notification bypass only mutes routine zone-open and duration alerts.
 
 Availability of CID trouble and low-battery events depends on the alarm panel, reporting configuration, EnvisaLink firmware and syslog support. Not all documented Contact ID events have been verified through EnvisaLink syslog.
 
@@ -435,9 +478,46 @@ The EnvisaLink 4 has a built-in syslog client that sends zone events over UDP. T
 Events captured include:
 
 - **Zone events** -- open, close, alarm, trouble, tamper, restore
-- **Arm/disarm** -- via CID (Contact ID) events, including which user and partition
+- **Arm/disarm** -- via CID (Contact ID) events, including which user and partition (e.g., `Armed`, `Armed Away`, `Armed Stay`, `Disarmed`)
+- **Walk test** -- CID 607 is logged as `Walk Test Started` / `Walk Test Ended`
 - **Alarm events** -- fire, burglary, panic, medical, and more
-- **CID events** -- parsed from Ademco Contact ID protocol codes
+- **Troubles and low batteries** -- e.g., `Loss of Supervision (RF)`, `RF Sensor Low Battery`, `AC Power Loss`; restores (qualifier 3) are logged as `... Restored`
+- **CID events** -- parsed from Ademco Contact ID protocol codes (see below)
+
+### Contact ID events
+
+CID definitions live in [`cid-events.js`](cid-events.js), the single source of truth for each code's description, category (alarm, trouble, battery, arming, test, ...), and identifier type. Descriptions and identifier types follow SIA DC-05 (Ademco Contact ID):
+
+- **Zone** identifiers on sensor events (e.g., alarms, RF supervision 381, RF low battery 384, bypass 570) are shown with the zone's friendly name. An identifier of `000` is never mapped to a zone.
+- **Zone** identifiers on system events (e.g., AC loss 301, system battery 302, expansion module 333, periodic test 602) are still zone-type per DC-05, but the number can identify the panel, a module, a receiver, or a communication path rather than a sensor. They are shown as `system zone N` and are never mapped to zone names.
+- **User** identifiers are shown as `user N` (e.g., arm/disarm, duress 121, cancel 406, walk test 607).
+- **Unknown** codes keep their raw identifier (`identifier N`) without being labeled as a user or zone.
+
+Qualifier `1` is a new event (or a disarm for open/close codes), `3` is a restore (or an arm), and `6` is a previously reported condition that is still present (a status report, per [SIA DC-05-1999.09 section 4.1.2.2](https://voip-sip-sdk.com/attachments/583/contact_id.pdf#page=13)). Still-present alarms, troubles and battery conditions are logged but do not send new notifications.
+
+#### Panel type
+
+Contact ID does not define the arming mode for every open/close code, so `--panelType` (or `PANEL_TYPE`) controls manufacturer-specific interpretations. Generic and DSC currently share the same interpretation.
+
+| Code | Description (DC-05) | `generic` / `dsc` | `honeywell` |
+|---|---|---|---|
+| 400 | Open/Close | `Armed` / `Disarmed` (DSC special closing, e.g. quick arm, uses identifier `000`) | `Armed` / `Disarmed` |
+| 401 | Open/Close by User | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA AWAY or MAXIMUM) |
+| 403 | Automatic Open/Close | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA scheduled AWAY) |
+| 408 | Quick Arm | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA Quick Arm AWAY) |
+| 409 | Keyswitch Open/Close | `Armed` / `Disarmed` | `Armed Away` / `Disarmed` (VISTA keyswitch AWAY) |
+| 441 | Armed STAY | `Armed Stay` / `Disarmed` | `Armed Stay` / `Disarmed` (VISTA STAY, INSTANT, or NIGHT-STAY) |
+| 442 | Keyswitch Armed STAY | `Armed Stay` / `Disarmed` | `Armed Stay` / `Disarmed` |
+
+> **Note:** Honeywell VISTA panels cannot distinguish AWAY from MAXIMUM, or STAY from INSTANT and NIGHT-STAY, using these Contact ID codes alone. NIGHT-STAY reporting as 441 was verified empirically on a Honeywell Safewatch Pro 3000 (VISTA-20P) through EVL4 syslog; it is not documented as guaranteed on every panel. Code 443 is not defined in SIA DC-05 and is logged as `CID 443`. Late, deferred, and exception open/close codes (404, 405, 450-452, 456) are logged with `(Opening)` / `(Closing)` rather than as arm/disarm events.
+
+#### Which codes reach syslog
+
+Supporting a CID code does not mean the EVL4 will send it via syslog. Availability depends on the alarm panel, its reporting configuration, EnvisaLink firmware, and syslog support.
+
+- **Observed through EVL4 syslog** (Honeywell VISTA-20P): 401 and 441 arm/disarm, 607 walk test start/end, and 123 audible panic.
+- **Documented but not yet observed through EVL4 syslog:** all other codes in [`cid-events.js`](cid-events.js). Zone bypass (570) is known not to be sent via syslog.
+- **Manufacturer-specific interpretations** are limited to the `honeywell` panel type above and DSC special closing notes, sourced from the [Honeywell VISTA-15P/20P programming guide](https://www.alarmgrid.com/documents/honeywell-vista-15p-vista-20p-program-guide-dated-03-15-rev-b) and [DSC PowerSeries installation manual](https://dscbg.com/wp-content/uploads/2023/10/pc1864-install-manual-en.pdf).
 
 ### Duplicate alarm notifications
 
@@ -451,6 +531,6 @@ The CID restore (qualifier 3) is classified as `Alarm Restore` and does **not** 
 
 The same is **potentially** possible for trouble notifications: `Zone Trouble: 011` and `CID Event: 1381010110` would each trigger a trouble push. This pairing has not been confirmed in actual captures. There is no cross-message deduplication: without a shared incident ID, suppressing nearby notifications could hide distinct genuine faults or alarms. Each new-event report remains eligible, including a new incident immediately after a restore.
 
-> **Note:** DSC panels use virtual zones for keypad-initiated panic events: zone 095 (fire), 096 (aux/medical), and 099 (police/audible). These are not physical sensor zones.
+> **Note:** On Honeywell VISTA panels, keypad emergency keys report as zones 95, 96, and 99. The [Honeywell VISTA programming guide](https://www.alarmgrid.com/documents/honeywell-vista-series-programming-guide/) documents them as emergency keypad zones in `*56`, with their key assignments in `*57`. These are not physical sensor zones, and the alarm type each key sends depends on the zone type programmed for it. DSC PowerSeries panels report keypad Fire/Auxiliary/Panic keys with identifier `000` instead.
 
 See [tpi-vs-syslog.md](tpi-vs-syslog.md) for a detailed comparison of syslog vs. TPI capabilities.

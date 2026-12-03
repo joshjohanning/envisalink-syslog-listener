@@ -1,127 +1,94 @@
 // Parsing and helper functions for EnvisaLink syslog messages.
 // Extracted into a separate module for testability.
 
-/**
- * Ademco Contact ID (CID) event code lookup table.
- * Format: Q-EEE-PP-CCC where Q=qualifier, EEE=event, PP=partition, CCC=user/zone
- * Qualifier: 1 = new event (opening/disarm), 3 = restore (closing/arm)
- *
- * Note: Not all CID codes are confirmed to be sent via syslog by the EVL4.
- * Arm/disarm (441/442/443) are confirmed. Other codes are included for
- * completeness in case they appear, but some (e.g., zone bypass 570) are
- * known NOT to be sent via syslog.
- *
- * Reference: SIA DC-05-1999.09 (Ademco Contact ID Protocol)
- */
-const CID_EVENT_CODES = {
-  // Alarms
-  '100': 'Medical Alarm',
-  '110': 'Fire Alarm',
-  '115': 'Fire Alarm (pull station)',
-  '120': 'Panic Alarm',
-  '121': 'Duress Alarm',
-  '122': 'Silent Panic',
-  '123': 'Audible Panic',
-  '130': 'Burglary Alarm',
-  '131': 'Perimeter Alarm',
-  '132': 'Interior Alarm',
-  '134': 'Entry/Exit Alarm',
-  '137': 'Tamper Alarm',
-  '140': 'General Alarm',
-  // Supervisory / Trouble
-  '301': 'AC Power Loss',
-  '302': 'Low Battery',
-  '305': 'System Reset',
-  '309': 'Battery Test Failure',
-  '311': 'Battery Missing/Dead',
-  '333': 'Expansion Module Failure',
-  '338': 'Expansion Module Low Battery',
-  '344': 'RF Receiver Jam',
-  '350': 'Communication Failure',
-  '373': 'Fire Trouble',
-  '380': 'Sensor Trouble',
-  '381': 'Loss of Supervision (RF)',
-  '383': 'Sensor Tamper',
-  '384': 'RF Sensor Low Battery',
-  // Open/Close (arm/disarm)
-  '400': 'Open/Close',
-  '401': 'Open/Close by User',
-  '402': 'Open/Close (exception)',
-  '403': 'Open/Close (auto)',
-  '404': 'Auto-Armed',
-  '405': 'Failed to Arm',
-  '406': 'Alarm Cancel',
-  '407': 'Remote Arm/Disarm',
-  '408': 'Quick Arm',
-  '409': 'Keyswitch Arm/Disarm',
-  '441': 'Armed Stay/Disarmed',
-  '442': 'Armed Away/Disarmed',
-  '443': 'Armed Night/Disarmed',
-  // Test
-  '601': 'Manual Test',
-  '602': 'Periodic Test',
-  '616': 'Service Request'
-};
+const {
+  CID_EVENT_CODES,
+  getCidEventMeta,
+  getQualifierType,
+  getArmMode,
+  normalizePanelType
+} = require('./cid-events');
 
-// Trouble conditions that make the keypad beep (e.g., RF supervision loss)
-const CID_TROUBLE_CODES = ['333', '344', '373', '380', '381', '383'];
-const CID_LOW_BATTERY_CODES = ['302', '309', '311', '338', '384'];
-// Codes whose CCC field is a zone number rather than a user number
-const CID_ZONE_CODES = ['373', '380', '381', '383', '384'];
+function describeCidEvent(eventCode, qualifier, meta, panelType) {
+  const qualifierType = getQualifierType(qualifier);
+  if (!meta) {
+    return { event: `CID ${eventCode}`, description: `Unknown (${eventCode})`, armMode: null };
+  }
+
+  const base = meta.description;
+  if (meta.armState && (qualifierType === 'new' || qualifierType === 'restore')) {
+    const mode = getArmMode(eventCode, panelType);
+    const event = qualifierType === 'restore'
+      ? (mode ? `Armed ${mode}` : 'Armed')
+      : 'Disarmed';
+    const label = qualifierType === 'restore' ? event : (mode ? `Disarmed from ${mode}` : 'Disarmed');
+    const description = base === `Armed ${mode}` ? label : `${label} - ${base}`;
+    return { event, description, armMode: mode };
+  }
+
+  if (meta.qualifierEvents && meta.qualifierEvents[qualifier]) {
+    const event = meta.qualifierEvents[qualifier];
+    return { event, description: event, armMode: null };
+  }
+
+  if (meta.openClose && (qualifierType === 'new' || qualifierType === 'restore')) {
+    const event = `${base} (${qualifierType === 'new' ? 'Opening' : 'Closing'})`;
+    return { event, description: event, armMode: null };
+  }
+
+  if (qualifierType === 'repeat') {
+    const event = meta.category === 'alarm' ? 'Alarm (Still Present)' : `${base} (Still Present)`;
+    return { event, description: `${base} (Still Present)`, armMode: null };
+  }
+
+  if (meta.category === 'alarm') {
+    return qualifierType === 'restore'
+      ? { event: 'Alarm Restore', description: `${base} Restored`, armMode: null }
+      : { event: 'Alarm', description: base, armMode: null };
+  }
+
+  if (qualifierType === 'restore') {
+    return { event: `${base} Restored`, description: `${base} Restored`, armMode: null };
+  }
+  return { event: base, description: base, armMode: null };
+}
 
 /**
  * Parses a CID (Contact ID) event string like "1441010020".
+ * Format: Q-EEE-PP-CCC where Q=qualifier, EEE=event code, PP=partition,
+ * CCC=identifier (zone or user, depending on the code).
  * @param {string} cidStr - The raw CID numeric string (10 digits)
+ * @param {Object} [options]
+ * @param {string} [options.panelType] - 'generic' (default), 'honeywell' or 'dsc'
  * @returns {Object|null} Parsed CID data or null if invalid
  */
-function parseCID(cidStr) {
+function parseCID(cidStr, options) {
   if (!cidStr || cidStr.length < 9) return null;
+  const panelType = normalizePanelType(options && options.panelType);
 
-  const qualifier = cidStr[0];           // 1 = new event/disarm, 3 = restore/arm
-  const eventCode = cidStr.substring(1, 4); // e.g., "441"
-  const partition = parseInt(cidStr.substring(4, 6), 10); // e.g., 1
-  const zoneOrUser = parseInt(cidStr.substring(6, 9), 10); // e.g., 2
+  const qualifier = cidStr[0];
+  const eventCode = cidStr.substring(1, 4);
+  const partition = parseInt(cidStr.substring(4, 6), 10);
+  const identifier = parseInt(cidStr.substring(6, 9), 10);
 
-  const codeInfo = CID_EVENT_CODES[eventCode];
-
-  // Determine the friendly event name
-  let event;
-  const isArm = ['400', '401', '402', '403', '404', '407', '408', '409', '441', '442', '443'].includes(eventCode);
-  const isAlarm = parseInt(eventCode, 10) >= 100 && parseInt(eventCode, 10) < 200;
-
-  if (isArm) {
-    if (qualifier === '1') {
-      event = 'Disarmed';
-    } else if (qualifier === '3') {
-      if (eventCode === '441') event = 'Armed Stay';
-      else if (eventCode === '442') event = 'Armed Away';
-      else if (eventCode === '443') event = 'Armed Night';
-      else event = 'Armed';
-    } else {
-      event = codeInfo || `CID ${eventCode}`;
-    }
-  } else if (isAlarm) {
-    event = qualifier === '3' ? 'Alarm Restore' : 'Alarm';
-  } else {
-    event = codeInfo || `CID ${eventCode}`;
-    if (qualifier === '3') event += ' Restore';
-  }
-
-  let alertType = null;
-  if (qualifier === '1') {
-    if (CID_TROUBLE_CODES.includes(eventCode)) alertType = 'trouble';
-    else if (CID_LOW_BATTERY_CODES.includes(eventCode)) alertType = 'lowBattery';
-  }
+  const meta = getCidEventMeta(eventCode);
+  const { event, description, armMode } = describeCidEvent(eventCode, qualifier, meta, panelType);
+  const identifierType = meta ? meta.identifier : 'unknown';
 
   return {
     qualifier,
+    qualifierType: getQualifierType(qualifier),
     eventCode,
     event,
+    category: meta ? meta.category : 'unknown',
     partition,
-    zoneOrUser,
-    isZone: CID_ZONE_CODES.includes(eventCode),
-    alertType,
-    description: codeInfo || `Unknown (${eventCode})`
+    identifier,
+    identifierType,
+    zoneKind: meta && meta.zoneKind ? meta.zoneKind : null,
+    zoneOrUser: identifier,
+    isZone: identifierType === 'zone',
+    armMode,
+    description
   };
 }
 
@@ -154,10 +121,14 @@ function getZoneName(zones, zoneNumber) {
  *
  * @param {string} raw - The raw syslog message string
  * @param {Object} zones - Map of zone number (string) to friendly name
- * @returns {Object} Parsed result with event, zone, zoneName, message, raw
+ * @param {Object} [options] - Panel options, or a map of user numbers to names
+ * @param {string} [options.panelType] - 'generic' (default), 'honeywell' or 'dsc'
+ * @param {Object} [options.users] - Map of panel user number (string) to friendly name
+ * @returns {Object} Parsed result with event, zone, zoneName, user, userName, message, raw
  */
-function parseSyslogMessage(raw, zones) {
+function parseSyslogMessage(raw, zones, options) {
   zones = zones || {};
+  const users = options?.users ?? options ?? {};
 
   const result = {
     raw: raw.trim(),
@@ -165,8 +136,7 @@ function parseSyslogMessage(raw, zones) {
     event: null,
     zone: null,
     zoneName: null,
-    message: null,
-    alertType: null
+    message: null
   };
 
   // Strip syslog header - find the content after "]: " or after the app name
@@ -202,7 +172,6 @@ function parseSyslogMessage(raw, zones) {
     result.event = `Zone ${action}`;
     result.zone = parseInt(zoneMatch[2], 10);
     result.zoneName = getZoneName(zones, result.zone);
-    if (/^(trouble|tamper)$/i.test(action)) result.alertType = 'trouble';
     return result;
   }
 
@@ -240,22 +209,40 @@ function parseSyslogMessage(raw, zones) {
   // Parse CID (Contact ID) events: "CID Event: 1441010020"
   const cidMatch = content.match(/CID\s+Event:\s*(\d{9,10})/i);
   if (cidMatch) {
-    const cid = parseCID(cidMatch[1]);
+    const cid = parseCID(cidMatch[1], options);
     if (cid) {
       result.event = cid.event;
       result.partition = cid.partition;
-      if (cid.alertType) result.alertType = cid.alertType;
-      let userStr = '';
-      if (cid.isZone && cid.zoneOrUser) {
-        result.zone = cid.zoneOrUser;
-        result.zoneName = getZoneName(zones, result.zone);
-        userStr = `, zone ${cid.zoneOrUser}`;
-      } else {
-        result.user = cid.zoneOrUser;
-        if (cid.zoneOrUser) userStr = `, user ${cid.zoneOrUser}`;
+      result.eventCode = cid.eventCode;
+      result.category = cid.category;
+      result.qualifierType = cid.qualifierType;
+      result.identifierType = cid.identifierType;
+      result.identifier = cid.identifier;
+      if (cid.zoneKind) result.zoneKind = cid.zoneKind;
+      if (cid.armMode) result.armMode = cid.armMode;
+      let subjectStr = '';
+      if (cid.identifierType === 'zone') {
+        // Zone 000 and system-kind zones (panel, module, receiver) are never
+        // resolved to a physical sensor name.
+        if (cid.identifier && cid.zoneKind === 'system') {
+          subjectStr = `, system zone ${cid.identifier}`;
+        } else if (cid.identifier) {
+          result.zone = cid.identifier;
+          result.zoneName = getZoneName(zones, result.zone);
+          subjectStr = `, zone ${cid.identifier}`;
+        }
+      } else if (cid.identifierType === 'user') {
+        result.user = cid.identifier;
+        const userName = users[String(cid.identifier)];
+        if (userName) result.userName = userName;
+        if (cid.identifier || userName) {
+          subjectStr = `, user ${cid.identifier}${userName ? ` (${userName})` : ''}`;
+        }
+      } else if (cid.identifier) {
+        subjectStr = `, identifier ${cid.identifier}`;
       }
       const partStr = cid.partition ? `partition ${cid.partition}` : '';
-      result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${userStr})`;
+      result.message = `${content} (${cid.description}${partStr ? ', ' + partStr : ''}${subjectStr})`;
       return result;
     }
   }

@@ -36,6 +36,9 @@ RestartSec=10
 # Optional: heartbeat alert channel -- all (default), email, or ntfy
 # Environment=HEARTBEAT_CHANNEL=all
 
+# Optional: alarm panel type for CID arming labels -- generic (default), honeywell, or dsc
+# Environment=PANEL_TYPE=honeywell
+
 # Logging - stdout/stderr go to journalctl
 StandardOutput=journal
 StandardError=journal

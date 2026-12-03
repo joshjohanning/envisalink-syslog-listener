@@ -1,19 +1,33 @@
 const fs = require('fs');
 const path = require('path');
 
-function parseZonesConfig(raw) {
-  const zones = JSON.parse(raw);
-  if (!zones || typeof zones !== 'object' || Array.isArray(zones)) {
-    throw new Error('zone configuration must be a JSON object');
+function parseNumberNameMap(raw, label) {
+  const mapping = JSON.parse(raw);
+  if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+    throw new Error(`${label} configuration must be a JSON object`);
   }
 
-  for (const [zone, name] of Object.entries(zones)) {
-    if (!/^\d+$/.test(zone) || typeof name !== 'string' || name.trim() === '') {
-      throw new Error(`invalid zone mapping for "${zone}"`);
+  const normalized = {};
+  for (const [key, name] of Object.entries(mapping)) {
+    if (!/^\d+$/.test(key) || typeof name !== 'string' || name.trim() === '') {
+      throw new Error(`invalid ${label} mapping for "${key}"`);
     }
+    const canonicalKey = key.replace(/^0+(?=\d)/, '');
+    if (Object.hasOwn(normalized, canonicalKey)) {
+      throw new Error(`duplicate ${label} mapping for "${canonicalKey}"`);
+    }
+    normalized[canonicalKey] = name;
   }
 
-  return zones;
+  return normalized;
+}
+
+function parseZonesConfig(raw) {
+  return parseNumberNameMap(raw, 'zone');
+}
+
+function parseUsersConfig(raw) {
+  return parseNumberNameMap(raw, 'user');
 }
 
 function watchZonesConfig(zonesPath, { onReload, onError, debounceMs = 100, parseConfig = parseZonesConfig }) {
@@ -98,4 +112,4 @@ function watchZonesConfig(zonesPath, { onReload, onError, debounceMs = 100, pars
   };
 }
 
-module.exports = { parseZonesConfig, watchZonesConfig };
+module.exports = { parseZonesConfig, parseUsersConfig, watchZonesConfig };
